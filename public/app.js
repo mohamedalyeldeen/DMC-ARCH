@@ -207,8 +207,31 @@
     clearUndo();
     await refreshState();
     playViewEnter();
-    pollTimer = setInterval(()=>{ if(!modalOpenFlag) refreshState(); }, 8000);
+    lastStatePollAt = Date.now();
+    pollTimer = setInterval(statePollTick, STATE_POLL_MS);
   }
+
+  // Background refresh of the board. Every open tab used to hit /api/state
+  // every 8s all day, which on Vercel's free plan burns the monthly
+  // "Active CPU" allowance. So: no polling while the tab is hidden (it
+  // refreshes the moment you come back), and a slow poll once you've been
+  // idle for a few minutes. Your own actions still refresh immediately.
+  const STATE_POLL_MS = 20000;        // visible and in use
+  const STATE_POLL_IDLE_MS = 90000;   // visible but untouched for IDLE_AFTER_MS
+  const IDLE_AFTER_MS = 5 * 60000;
+  let lastStatePollAt = 0;
+  let lastActivityAt = Date.now();
+  ['mousemove','keydown','click','touchstart','scroll'].forEach(ev=> window.addEventListener(ev, ()=>{ lastActivityAt = Date.now(); }, {passive:true, capture:true}));
+  function statePollTick(){
+    if(!session || modalOpenFlag || document.hidden) return;
+    const idle = Date.now() - lastActivityAt > IDLE_AFTER_MS;
+    if(idle && Date.now() - lastStatePollAt < STATE_POLL_IDLE_MS - 1000) return;
+    lastStatePollAt = Date.now();
+    refreshState();
+  }
+  document.addEventListener('visibilitychange', ()=>{
+    if(!document.hidden && session && !modalOpenFlag && Date.now() - lastStatePollAt > 10000){ lastStatePollAt = Date.now(); refreshState(); }
+  });
 
   document.getElementById('logoutBtn').addEventListener('click', ()=>{
     session = null;
@@ -4599,7 +4622,7 @@
     renderChatShell();
     loadChatMessages(true);
     if(chatPollTimer) clearInterval(chatPollTimer);
-    chatPollTimer = setInterval(()=>loadChatMessages(false), 4000);
+    chatPollTimer = setInterval(()=>{ if(!document.hidden) loadChatMessages(false); }, 6000); // paused while the tab is hidden
   }
   function closeChatFloat(){
     chatPanelOpen = false;
