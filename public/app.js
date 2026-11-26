@@ -3775,6 +3775,7 @@
     const cards = d.games.map(g=>{
       const m = g.mine;
       let action = `<button type="button" class="ghost-btn" data-gm="view" data-id="${escAttr(g.id)}">${g.status==='draft'?'Edit / manage':'Leaderboard'}</button>`;
+      if(d.canHost) action += `<button type="button" class="ghost-btn" data-gm="dup" data-id="${escAttr(g.id)}" title="Make a fresh copy to run again">⧉ Run again</button>`;
       if(d.canHost) action += `<button type="button" class="ghost-btn gm-del" data-gm="delete" data-id="${escAttr(g.id)}" title="Delete this game">🗑 Delete</button>`;
       if(d.canPlay && g.status==='open' && !m) action =`<button type="button" class="primary-btn" data-gm="play" data-id="${escAttr(g.id)}">▶ Play now</button>` + action;
       if(d.canPlay && g.status==='open' && m && m.state==='started'){
@@ -3884,6 +3885,7 @@
       tools = `<div class="gm-tools">
         ${g.status==='draft' ? '<button type="button" class="ghost-btn" data-gm="edit">✎ Edit questions</button><button type="button" class="primary-btn" data-gm="open">Open the game</button>' : ''}
         ${g.status==='open' ? '<button type="button" class="primary-btn" data-gm="close">Close the game</button>' : ''}
+        <button type="button" class="ghost-btn" data-gm="dup" title="Make a fresh copy to run again — this game and its results stay as they are">⧉ Run again (copy)</button>
         <button type="button" class="ghost-btn" data-gm="delete">Delete</button>
       </div>`;
     } else if(gmData.canPlay && g.status==='open'){
@@ -4280,6 +4282,17 @@
         await loadGamesQuiet();
         await openGmDetail(g.id);
         if(act==='close') alert(r.winnerName ? '🏆 Winner: ' + r.winnerName : 'Closed — nobody finished the game.');
+      }catch(e){ alert(e.message); }
+      return;
+    }
+    if(act==='dup'){
+      const g = id ? gmData.games.find(x=>x.id===id) : gmDetail.game;
+      if(!g) return;
+      if(!confirm('Make a fresh copy of "' + g.title + '" to run again?\n\nThe copy starts as a draft with the same questions, settings and invited people, and no results — so you can change the time and then open it. "' + g.title + '" and its results are not touched.')) return;
+      try{
+        const r = await api('POST', '/api/games/' + encodeURIComponent(g.id) + '/duplicate');
+        await loadGamesQuiet();
+        await openGmDetail(r.id);
       }catch(e){ alert(e.message); }
       return;
     }

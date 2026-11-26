@@ -829,6 +829,26 @@ app.put('/api/games/:id/board', requireAuth, async (req, res) => {
   } catch (e) { sendErr(res, e); }
 });
 
+// Runs a game again: copies its questions, settings and audience into a new
+// DRAFT (fresh results, leaderboard hidden), so the original and its results
+// stay untouched. The owner then tweaks it (e.g. more time) and opens it.
+app.post('/api/games/:id/duplicate', requireAuth, async (req, res) => {
+  try {
+    if (!isGameHost(req)) throw new Error('FORBIDDEN');
+    const src = await findGame(req.params.id, true);
+    if (!src) throw new Error('NOT_FOUND');
+    const id = genId('g');
+    const title = (src.title + ' (replay)').slice(0, 80);
+    await updateTab('Games', rows => rows.concat([{
+      id, title, prize: src.prize, status: 'draft', questions: src.questions, settings: gamesLib.settingsOf(src),
+      audience: Array.isArray(src.audience) ? src.audience : null, showBoard: false,
+      createdAt: new Date().toISOString(), openedAt: '', closedAt: '', winnerName: ''
+    }]));
+    invalidateGames();
+    res.json({ id });
+  } catch (e) { sendErr(res, e); }
+});
+
 app.post('/api/games', requireAuth, async (req, res) => {
   try {
     if (!isGameHost(req)) throw new Error('FORBIDDEN');
