@@ -3891,6 +3891,20 @@
       if(mine && !mine.mine) tools = `<div class="gm-tools"><button type="button" class="primary-btn" data-gm="play" data-id="${escAttr(g.id)}">▶ Play now</button></div>`;
     }
 
+    // Only the time limits can still change once a game is open (not the questions).
+    let timing = '';
+    if(host && g.status==='open'){
+      const s = g.settings;
+      timing = `<div class="gm-section"><div class="gm-section-title">Time per question</div>
+        <div class="dr-hint">Questions are locked now, but you can still give people more (or less) time. Best used to give MORE time: people who already finished keep the time they had, and shortening it could cut off someone who is playing right now.</div>
+        <div class="gm-set-grid" style="max-width:420px;">
+          <label>Seconds per question<input type="number" id="gmTimeSec" min="${gmData.limits.minSeconds}" max="${gmData.limits.maxSeconds}" value="${escAttr(s.seconds)}"></label>
+          <label>Seconds per paragraph question<input type="number" id="gmTimeTextSec" min="${gmData.limits.minSeconds}" max="${gmData.limits.maxSeconds}" value="${escAttr(s.textSeconds)}"></label>
+        </div>
+        <div class="gm-tools"><button type="button" class="primary-btn" data-gm="saveTiming">Save time</button></div>
+      </div>`;
+    }
+
     let audience = '';
     if(host && gmAud && d.members){
       const byTeam = {};
@@ -3964,7 +3978,7 @@
         ${host ? `<div class="gm-board-ctl"><span>${hidden ? '🔒 <b>Hidden</b> from players — only you can see this.' : '👁 <b>Visible</b> to everyone invited.'}</span>
           <button type="button" class="${hidden?'primary-btn':'ghost-btn'}" data-gm="toggleBoard">${hidden?'Show leaderboard to players':'Hide it again'}</button></div>` : ''}
         ${board}</div>
-      ${audience}${grading}${host && d.questions ? gmAnswersHtml(d) : ''}${review}
+      ${timing}${audience}${grading}${host && d.questions ? gmAnswersHtml(d) : ''}${review}
     </div>`;
     wireGames();
   }
@@ -4213,6 +4227,16 @@
       return;
     }
     // owner actions on a game
+    if(act==='saveTiming'){
+      b.disabled = true;
+      try{
+        await api('PUT', '/api/games/' + encodeURIComponent(gmDetail.game.id) + '/timing', {seconds: document.getElementById('gmTimeSec').value, textSeconds: document.getElementById('gmTimeTextSec').value});
+        await loadGamesQuiet();
+        await openGmDetail(gmDetail.game.id);
+        alert('Saved — new players will get the new time.');
+      }catch(e){ alert(e.message); b.disabled = false; }
+      return;
+    }
     if(act==='toggleBoard'){
       const show = !gmDetail.game.boardVisible;
       if(show && !confirm('Show the leaderboard' + (gmDetail.game.status==='closed' ? ' and the winner' : '') + ' to everyone invited? Paragraph answers you haven\'t graded yet will show as pending.')) return;

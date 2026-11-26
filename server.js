@@ -794,6 +794,26 @@ app.put('/api/games/:id/audience', requireAuth, async (req, res) => {
 
 // Owner shows or hides the leaderboard (and the winner) for players. Allowed
 // in any status; the owner always sees it themselves.
+// Owner changes the per-question time limits of a game that is already open
+// (e.g. players found the time too short). Everything else in a game's
+// settings stays locked once it's opened. Meant for giving MORE time: the new
+// limit is what the server judges every later answer by, so shortening it could
+// mark someone already mid-question as late.
+app.put('/api/games/:id/timing', requireAuth, async (req, res) => {
+  try {
+    if (!isGameHost(req)) throw new Error('FORBIDDEN');
+    await updateTab('Games', rows => {
+      const g = rows.find(r => r.id === req.params.id);
+      if (!g) throw new Error('NOT_FOUND');
+      if (g.status === 'closed') throw gamesLib.fail('This game is closed — its time limits can\'t be changed any more.');
+      g.settings = gamesLib.normalizeSettings(Object.assign({}, gamesLib.settingsOf(g), { seconds: req.body.seconds, textSeconds: req.body.textSeconds }));
+      return rows;
+    });
+    invalidateGames();
+    res.json({ ok: true });
+  } catch (e) { sendErr(res, e); }
+});
+
 app.put('/api/games/:id/board', requireAuth, async (req, res) => {
   try {
     if (!isGameHost(req)) throw new Error('FORBIDDEN');
