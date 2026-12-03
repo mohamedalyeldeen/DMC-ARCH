@@ -752,6 +752,8 @@ app.get('/api/games/:id', requireAuth, async (req, res) => {
     if (host) {
       out.questions = g.questions;
       out.submissions = plays.filter(p => p.finishedAt).map(p => ({ playId: p.id, userName: p.userName, answers: p.answers, grades: p.grades }));
+      // Started but never finished (closed the tab, lost connection, ...): the owner can reset these so the person can start again.
+      out.unfinished = plays.filter(p => !p.finishedAt).map(p => ({ playId: p.id, userName: p.userName, startedAt: p.startedAt }));
       // The people who could be invited (everyone who plays: no viewers), grouped by team on the client.
       const [membersAll, teamsAll] = await Promise.all([readTab('Members'), getTeamsCached()]);
       const teamName = id => (teamsAll.find(t => t.id === id) || {}).name || 'No team';
@@ -946,6 +948,24 @@ app.put('/api/games/:id/grades', requireAuth, async (req, res) => {
         if (m.points === null) delete p.grades[m.qid]; else p.grades[m.qid] = m.points;
       });
       return rows;
+    });
+    invalidateGames();
+    res.json({ ok: true });
+  } catch (e) { sendErr(res, e); }
+});
+
+// Owner clears someone's UNFINISHED attempt (they started but couldn't continue —
+// closed the tab, lost connection, switched device) so they can start again.
+// Finished attempts can't be reset here, which keeps the leaderboard honest;
+// the old play id is gone, so a leftover session of theirs can't submit anymore.
+app.delete('/api/games/:id/plays/:playId', requireAuth, async (req, res) => {
+  try {
+    if (!isGameHost(req)) throw new Error('FORBIDDEN');
+    await updateTab('GamePlays', rows => {
+      const p = rows.find(r => r.id === req.params.playId && r.gameId === req.params.id);
+      if (!p) throw new Error('NOT_FOUND');
+      if (p.finishedAt) throw gamesLib.fail('This player already finished, so it can\'t be reset.');
+      return rows.filter(r => r !== p);
     });
     invalidateGames();
     res.json({ ok: true });

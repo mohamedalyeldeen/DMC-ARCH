@@ -3928,6 +3928,15 @@
       </div>`;
     }
 
+    let unfinished = '';
+    if(host && d.unfinished && d.unfinished.length){
+      unfinished = `<div class="gm-section"><div class="gm-section-title">Started but not finished</div>
+        <div class="dr-hint">If someone started but couldn't continue (closed the page, lost connection) they see “already started”. Reset their attempt so they can start again.</div>
+        ${d.unfinished.map(u=>`<div class="gm-board-ctl"><span><b>${escapeHtml(u.userName)}</b> — started ${escapeHtml(u.startedAt ? new Date(u.startedAt).toLocaleString() : '')}</span>
+          <button type="button" class="ghost-btn" data-gm="resetPlay" data-play="${escAttr(u.playId)}" data-name="${escAttr(u.userName)}">Reset attempt</button></div>`).join('')}
+      </div>`;
+    }
+
     let grading = '';
     if(host && d.questions){
       const textQs = d.questions.filter(q=>q.type==='text');
@@ -3980,7 +3989,7 @@
         ${host ? `<div class="gm-board-ctl"><span>${hidden ? '🔒 <b>Hidden</b> from players — only you can see this.' : '👁 <b>Visible</b> to everyone invited.'}</span>
           <button type="button" class="${hidden?'primary-btn':'ghost-btn'}" data-gm="toggleBoard">${hidden?'Show leaderboard to players':'Hide it again'}</button></div>` : ''}
         ${board}</div>
-      ${timing}${audience}${grading}${host && d.questions ? gmAnswersHtml(d) : ''}${review}
+      ${timing}${audience}${unfinished}${grading}${host && d.questions ? gmAnswersHtml(d) : ''}${review}
     </div>`;
     wireGames();
   }
@@ -4236,6 +4245,16 @@
         await loadGamesQuiet();
         await openGmDetail(gmDetail.game.id);
         alert('Saved — new players will get the new time.');
+      }catch(e){ alert(e.message); b.disabled = false; }
+      return;
+    }
+    if(act==='resetPlay'){
+      if(!confirm('Reset ' + b.dataset.name + '\'s unfinished attempt?\n\nThey will be able to start the game again from question 1. (They have already seen the first question.)')) return;
+      b.disabled = true;
+      try{
+        await api('DELETE', '/api/games/' + encodeURIComponent(gmDetail.game.id) + '/plays/' + encodeURIComponent(b.dataset.play));
+        await loadGamesQuiet();
+        await openGmDetail(gmDetail.game.id);
       }catch(e){ alert(e.message); b.disabled = false; }
       return;
     }
