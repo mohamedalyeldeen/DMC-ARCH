@@ -733,6 +733,34 @@ app.get('/api/games', requireAuth, async (req, res) => {
   } catch (e) { sendErr(res, e); }
 });
 
+// Owner-only overall table: every player's score in each round (every game that
+// has been opened) and the total. Must be declared before '/api/games/:id'.
+app.get('/api/games/standings', requireAuth, async (req, res) => {
+  try {
+    if (!isGameHost(req)) throw new Error('FORBIDDEN');
+    const [games, plays] = await Promise.all([readTab('Games').catch(() => []), readTab('GamePlays').catch(() => [])]);
+    const rounds = games.filter(g => g.status !== 'draft')
+      .sort((a, b) => (a.openedAt || a.createdAt || '').localeCompare(b.openedAt || b.createdAt || ''))
+      .map(g => ({ id: g.id, title: g.title, status: g.status, questions: g.questions }));
+    const byUser = {};
+    rounds.forEach(g => {
+      plays.filter(p => p.gameId === g.id && p.finishedAt).forEach(p => {
+        const u = byUser[p.userId] = byUser[p.userId] || { userId: p.userId, userName: p.userName, scores: {}, total: 0, pending: 0, totalMs: 0, played: 0 };
+        const pending = gamesLib.pendingCount(g.questions, p);
+        const score = gamesLib.playScore(p);
+        u.userName = p.userName || u.userName;
+        u.scores[g.id] = { score, pending };
+        u.total += score; u.pending += pending; u.totalMs += p.totalMs || 0; u.played++;
+      });
+    });
+    const rows = Object.values(byUser)
+      .sort((a, b) => b.total - a.total || a.totalMs - b.totalMs || a.userName.localeCompare(b.userName))
+      .map((r, i) => Object.assign(r, { rank: i + 1 }));
+    res.set('Cache-Control', 'no-store');
+    res.json({ rounds: rounds.map(g => ({ id: g.id, title: g.title, status: g.status, maxScore: g.questions.length })), rows });
+  } catch (e) { sendErr(res, e); }
+});
+
 app.get('/api/games/:id', requireAuth, async (req, res) => {
   try {
     if (req.user.isViewer) throw new Error('FORBIDDEN');

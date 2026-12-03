@@ -3802,11 +3802,48 @@
           <div class="gm-title">🎮 The Technical Games</div>
           <div class="dr-hint" style="margin:4px 0 0;">Take a break from work: technical questions against the clock, one attempt per game — the winner takes the prize.</div>
         </div>
-        ${d.canHost ? '<button type="button" class="primary-btn" data-gm="new">+ New game</button>' : ''}
+        ${d.canHost ? '<div class="gm-tools" style="margin:0;"><button type="button" class="ghost-btn" data-gm="standings">📊 Overall standings</button><button type="button" class="primary-btn" data-gm="new">+ New game</button></div>' : ''}
       </div>
       ${cards || `<div class="notif-empty">${d.canHost ? 'No games yet — create the first one.' : 'No games yet. Check back soon!'}</div>`}
     </div>`;
     wireGames();
+  }
+
+  // ----- owner: overall standings across all rounds -----
+  let gmStand = null;
+  async function openGmStandings(){
+    const el = gmEl();
+    el.innerHTML = skeletonHtml();
+    try{
+      gmStand = await api('GET', '/api/games/standings');
+      gmScreen = 'standings';
+      renderGmStandings();
+    }catch(e){ alert(e.message); gmGoList(); }
+  }
+  function renderGmStandings(){
+    const s = gmStand, el = gmEl();
+    const cell = (r, g)=>{ const x = r.scores[g.id]; return x ? '<b>'+x.score+'</b>'+(x.pending?' <span class="gm-pending" title="Paragraph answers still to be graded">+'+x.pending+'</span>':'') : '<span class="gm-note">–</span>'; };
+    const table = s.rows.length
+      ? `<div style="overflow-x:auto;"><table class="gm-table"><thead><tr><th>#</th><th>Player</th>${s.rounds.map(g=>`<th title="${escAttr(g.title)}">${escapeHtml(g.title)}<div class="gm-note">/ ${g.maxScore}</div></th>`).join('')}<th>Total</th><th>Rounds</th><th>Time</th></tr></thead><tbody>${
+        s.rows.map(r=>`<tr><td>${gmMedal(r.rank)}</td><td>${escapeHtml(r.userName)}</td>${s.rounds.map(g=>`<td>${cell(r,g)}</td>`).join('')}<td><b>${r.total}</b>${r.pending?' <span class="gm-pending" title="Paragraph answers still to be graded">+'+r.pending+' pending</span>':''}</td><td>${r.played} / ${s.rounds.length}</td><td>${gmFmt(r.totalMs)}</td></tr>`).join('')
+      }</tbody></table></div><div class="dr-hint" style="margin-top:8px;">Total = the sum of each player's points in every round they played. Ties are broken by total time. “+n” = paragraph answers you haven't graded yet.</div>`
+      : '<div class="notif-empty">Nobody has finished a round yet.</div>';
+    el.innerHTML = `<div class="dash-card">
+      ${gmBack()}
+      <div class="gm-head"><div><div class="gm-title">📊 Overall standings</div>
+        <div class="gm-meta">${s.rounds.length} round${s.rounds.length===1?'':'s'} · ${s.rows.length} player${s.rows.length===1?'':'s'}</div></div>
+        ${s.rows.length ? '<button type="button" class="ghost-btn" data-gm="copyStandings">Copy table</button>' : ''}</div>
+      ${table}
+    </div>`;
+    wireGames();
+  }
+  function gmCopyStandings(b){
+    const s = gmStand;
+    const lines = [['#','Player'].concat(s.rounds.map(g=>g.title), ['Total','Pending','Rounds played','Time']).join('\t')]
+      .concat(s.rows.map(r=>[r.rank, r.userName].concat(s.rounds.map(g=>r.scores[g.id] ? r.scores[g.id].score : ''), [r.total, r.pending, r.played, gmFmt(r.totalMs)]).join('\t')));
+    const done = ()=>{ const t = b.textContent; b.textContent = 'Copied ✓'; setTimeout(()=>{ b.textContent = t; }, 1500); };
+    if(navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(lines.join('\n')).then(done, ()=>alert('Couldn\'t copy.'));
+    else alert('Copying isn\'t available in this browser.');
   }
 
   // ----- detail: leaderboard / review / owner tools -----
@@ -4200,6 +4237,8 @@
     const ed = gmEditor;
     if(act==='list') return gmGoList();
     if(act==='view') return openGmDetail(id);
+    if(act==='standings') return openGmStandings();
+    if(act==='copyStandings') return gmCopyStandings(b);
     if(act==='detail') return openGmDetail(ed.id);
     if(act==='resultBoard') return openGmDetail(id);
     if(act==='play') return gmStartPlay(id || gmDetail.game.id);
