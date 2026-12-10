@@ -584,3 +584,5 @@ being lumped under "Team member."
   the owner's browser (never in the code or the sheet). The Analysis tab and `/api/hours` are limited to owner + viewers.
 
 - Analysis **drawings are weighted like the Productivity formula**: REV.0 only; SD BIM x2.5, SD CAD x1, RFP / QS x1, Clean Copy / As Built x0.5; other types count 0; rows whose DWGS Status is `on progress` are skipped. Hours / drawing and cost / drawing divide by these weighted drawings (so hours on revisions count as time but not as extra drawings). Re-run Sync after updating.
+
+- Retired projects "MV-North Coast", "Sodic - June - North coast" and "Sa'aada-Lagoon landscape" were removed from the Daily Report project list (their hours moved to Evia / Skala / Rhodes or Engineering Building in the workbooks).
