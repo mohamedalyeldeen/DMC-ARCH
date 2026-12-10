@@ -583,6 +583,63 @@ app.post('/api/sync/costs', requireAuth, requireOwner, async (req, res) => {
   } catch (e) { sendErr(res, e); }
 });
 
+// Evaluation (one-to-one meetings): per-person productivity (DME.xlsx), attendance and
+// incident notes (D:\Evaluation\<year>). Personal HR data, so it is readable and writable by
+// the OWNER ONLY — not viewers, team leaders or members. Each kind is replaced whole on sync.
+const EVAL_KINDS = { prod: 'EvalProd', att: 'EvalAtt', inc: 'EvalInc' };
+app.get('/api/eval', requireAuth, requireOwner, async (req, res) => {
+  try {
+    const [prod, att, inc] = await Promise.all(['EvalProd', 'EvalAtt', 'EvalInc'].map(t => readTab(t).catch(() => [])));
+    const at = rows => (rows.length ? rows[0].syncedAt : '');
+    const strip = rows => rows.map(r => { const o = Object.assign({}, r); delete o.syncedAt; return o; });
+    res.set('Cache-Control', 'no-store');
+    res.json({ prod: strip(prod), att: strip(att), inc: strip(inc), syncedAt: { prod: at(prod), att: at(att), inc: at(inc) } });
+  } catch (e) { sendErr(res, e); }
+});
+
+app.post('/api/sync/eval', requireAuth, requireOwner, async (req, res) => {
+  try {
+    const kind = req.body.kind, tab = EVAL_KINDS[kind];
+    const raw = req.body.rows;
+    if (!tab) throw syncFail('Unknown evaluation data type.');
+    if (!Array.isArray(raw) || !raw.length) throw syncFail('No rows found for that evaluation file.');
+    if (raw.length > 15000) throw syncFail('Too many rows in that upload.');
+    const syncedAt = new Date().toISOString();
+    const isMonth = m => /^\d{4}-(0[1-9]|1[0-2])$/.test(m);
+    const num = (v, lo, hi) => (v === null || v === undefined || v === '') ? '' : Math.round(syncNum(v, lo, hi) * 100) / 100;
+    let rows = [];
+    if (kind === 'prod') {
+      const byKey = {};
+      raw.forEach(r => {
+        const person = syncText(r && r.person, 80), month = syncText(r && r.month, 7);
+        const role = r && r.role === 'checked' ? 'checked' : 'drew';
+        const project = syncText(r && r.project, 120) || '(No project)', doc = syncText(r && r.doc, 40) || '(No type)', rev = syncText(r && r.rev, 40) || '(No rev)';
+        if (!person || !isMonth(month)) return;
+        const k = [person, month, role, project, doc, rev].join('|').toLowerCase();
+        const o = byKey[k] = byKey[k] || { person, month, role, project, doc, rev, sheets: 0, score: 0, count: 0, syncedAt };
+        o.sheets += syncNum(r.sheets, 0, 1e6); o.score += syncNum(r.score, -1e6, 1e6); o.count += syncNum(r.count, 0, 1e6);
+      });
+      rows = Object.values(byKey).map(o => Object.assign(o, { sheets: Math.round(o.sheets * 100) / 100, score: Math.round(o.score * 100) / 100 }));
+    } else if (kind === 'att') {
+      const byKey = {};
+      raw.forEach(r => {
+        const person = syncText(r && r.person, 80), month = syncText(r && r.month, 7);
+        if (!person || !isMonth(month)) return;
+        byKey[person.toLowerCase() + '|' + month] = { person, month, reqDays: num(r.reqDays, 0, 366), reqHours: num(r.reqHours, 0, 1e5), actDays: num(r.actDays, 0, 366), actHours: num(r.actHours, 0, 1e5), overtime: num(r.overtime, -1e5, 1e5), dayoff: num(r.dayoff, 0, 366), medical: num(r.medical, 0, 366), syncedAt };
+      });
+      rows = Object.values(byKey);
+    } else {
+      raw.forEach((r, i) => {
+        const person = syncText(r && r.person, 80), note = syncText(r && r.note, 1200);
+        if (person && note) rows.push({ person, order: i + 1, note, syncedAt });
+      });
+    }
+    if (!rows.length) throw syncFail('No usable rows found for that evaluation file.');
+    await updateTab(tab, () => rows);
+    res.json({ saved: rows.length, people: new Set(rows.map(r => r.person)).size, syncedAt });
+  } catch (e) { sendErr(res, e); }
+});
+
 // ---------- DAILY REPORT (staging area for the monthly tracking workbook) ----------
 // Engineers enter a month's rows here once (see lib/dailyReport.js for what
 // a row is and why the lists look the way they do); the client exports them

@@ -588,3 +588,16 @@ being lumped under "Team member."
 - Retired projects "MV-North Coast", "Sodic - June - North coast" and "Sa'aada-Lagoon landscape" were removed from the Daily Report project list (their hours moved to Evia / Skala / Rhodes or Engineering Building in the workbooks).
 - Hours logged with no project (leave / absence / permission rows) are charged to **Engineering Building** at Sync time, so "(No project)" no longer appears.
 - In Analysis, rows with no type plus the types Review, Design Check, DR RF UP and As Built are reported together as the type **Engineering Building** (drawing weights are still computed from the original type before grouping).
+
+## Evaluation tab (owner only)
+
+A hidden **Evaluation** tab for one-to-one meetings: what each team member did, mixed from four sources.
+
+- **Productivity** — `D:\Production\DME.xlsx`, sheet `Production` (sheets x factor x difficulty = Score, per person / month / project / type / revision; plus reviews done from `Checked by` + `Rev. Score`). Matches the DME "Incentive score" pivot.
+- **Attendance** — `D:\Evaluation\<year>\Attendence.xlsx` (required / actual days and hours, overtime, day off, medical per month).
+- **Incident report** — `D:\Evaluation\<year>\Incident report.xlsx` (the notes written about each person).
+- **Dashboard** — `D:\Production\Dashboard.xlsx` has no names in it, so its Project Progress totals are shown as team-level context at the top.
+
+Press **⟳ Sync Evaluation** (Chrome/Edge): pick `DME.xlsx`, then the `D:\Evaluation\2026` folder (the year in the folder name is used). The browser reads the workbooks and uploads summaries to the `EvalProd` / `EvalAtt` / `EvalInc` tabs (created automatically). `GET /api/eval` and `POST /api/sync/eval` are **owner only** — not viewers, leaders or members; the tab button is hidden for everyone else.
+
+The same person is written differently per file (Magdy / Mohamed Magdy, Moshera / Moshira Khalaf, Zainab Hegazy / Zainab Yassin, "Abdelrahman" = Abdelrahman Shams…); `EV_PEOPLE` in `public/app.js` maps every spelling to one name. Names not in that list are kept as written and listed in the Sync summary. The sheet `Daily Report` inside the incident workbook is not read.

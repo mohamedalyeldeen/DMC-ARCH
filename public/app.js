@@ -238,6 +238,7 @@
     hideConnectionBanner();
     clearUndo();
     clearAnalysis(); // next login must not see the previous person's data
+    clearEvaluation();
     clearGames();
     clearPcPasswords(); // next login must not see the previous person's device passwords
     drLoadedKey = null; drRows = []; drMemberId = null; drDirty = false; drMode = 'daily'; alLoadedKey = null; alData = null; // next login must not see the previous person's report
@@ -384,6 +385,7 @@
     renderChatBadge();
     renderSidebar();
     document.getElementById('tabAnalysisBtn').style.display = (isOwner() || isViewer()) ? 'inline-block' : 'none'; // owner + viewers only
+    document.getElementById('tabEvaluationBtn').style.display = isOwner() ? 'inline-block' : 'none'; // owner only — personal HR data
     document.getElementById('tabPcPasswordBtn').style.display = isViewer() ? 'none' : 'inline-block';
     document.getElementById('tabGamesBtn').style.display = isViewer() ? 'none' : 'inline-block';
     document.getElementById('myStatsBtn').style.display = (isOwner() || isViewer()) ? 'none' : 'inline-block';
@@ -398,6 +400,7 @@
     document.getElementById('pcPasswordView').style.display='none';
     document.getElementById('gamesView').style.display='none';
     document.getElementById('analysisView').style.display='none';
+    document.getElementById('evaluationView').style.display='none';
     document.getElementById('bulkAssignBtn').style.display='none';
     document.getElementById('dueTodayBtn').style.display='none';
     if(activeTab==='board'){
@@ -454,6 +457,11 @@
       document.getElementById('analysisView').style.display='block';
       document.getElementById('newTaskBtn').style.display='none';
       renderAnalysisTab();
+    } else if(activeTab==='evaluation' && isOwner()){
+      document.getElementById('viewTitle').textContent = 'Evaluation';
+      document.getElementById('evaluationView').style.display='block';
+      document.getElementById('newTaskBtn').style.display='none';
+      renderEvaluationTab();
     }
     renderStats();
   }
@@ -561,7 +569,7 @@
     catch(e){ alert(e.message); }
   });
 
-  const ALL_TAB_BTNS = ['tabBoardBtn','tabGanttBtn','tabDashBtn','tabLogBtn','tabProdDashBtn','tabProjectProgressBtn','tabDailyReportBtn','tabPcPasswordBtn','tabGamesBtn','tabAnalysisBtn'];
+  const ALL_TAB_BTNS = ['tabBoardBtn','tabGanttBtn','tabDashBtn','tabLogBtn','tabProdDashBtn','tabProjectProgressBtn','tabDailyReportBtn','tabPcPasswordBtn','tabGamesBtn','tabAnalysisBtn','tabEvaluationBtn'];
   function activateTab(name, btnId){
     activeTab = name;
     pcShown.clear(); // revealed passwords re-mask whenever the tab changes
@@ -578,7 +586,7 @@
   // on every ~8s poll, so animating the elements directly would replay the
   // whole entrance (and flicker) every few seconds. See the Motion section
   // of styles.css.
-  const VIEW_IDS = ['board','ganttView','dashboardView','logView','prodDashboardView','projectProgressView','dailyReportView','pcPasswordView','gamesView','analysisView'];
+  const VIEW_IDS = ['board','ganttView','dashboardView','logView','prodDashboardView','projectProgressView','dailyReportView','pcPasswordView','gamesView','analysisView','evaluationView'];
   const COUNT_SELECTOR = '.dash-stat .num, .prod-rate, .donut-center-num';
   let enterUntil = 0;
   let enterTimer = null;
@@ -670,6 +678,7 @@
     activateTab('games','tabGamesBtn');
   });
   document.getElementById('tabAnalysisBtn').addEventListener('click', ()=> activateTab('analysis','tabAnalysisBtn'));
+  document.getElementById('tabEvaluationBtn').addEventListener('click', ()=> activateTab('evaluation','tabEvaluationBtn'));
 
   function renderStats(){
     const visible = isLeaderLike() ? state.tasks : state.tasks;
@@ -3500,6 +3509,355 @@
     const goCost = force => runSync(cBtn, async setLabel => { await syncCost(setLabel, force); await renderAnalysisTab(true); });
     if(cBtn) cBtn.addEventListener('click', () => goCost(false));
     if(cChange) cChange.addEventListener('click', () => goCost(true));
+  }
+
+  // ---------- EVALUATION TAB (owner only — one-to-one meetings) ----------
+  // One place to see what each team member did, mixed from four sources:
+  //   • Productivity  — D:\Production\DME.xlsx, sheet "Production" (drawings + score per person)
+  //   • Attendance    — D:\Evaluation\<year>\Attendence.xlsx
+  //   • Incident rep. — D:\Evaluation\<year>\Incident report.xlsx (notes written about each person)
+  //   • Dashboard     — D:\Production\Dashboard.xlsx, already synced as Project Progress (team level:
+  //                     the Dashboard has no names in it, so it is shown as context, not per person)
+  // The owner's browser reads the workbooks (same File System Access approach as Analysis) and
+  // uploads summaries to the owner-only EvalProd / EvalAtt / EvalInc tabs.
+  // The same person is written differently in each file (Magdy / Mohamed Magdy, Moshera /
+  // Moshira Khalaf, Zainab Hegazy / Zainab Yassin…), so every name is mapped to one name here.
+  // A name not in this list is kept as written and reported after the sync.
+  const EV_PEOPLE = [
+    {n: 'Abdelrahman Samy', a: ['abdelrahman samy', 'samy']},
+    {n: 'Abdelrahman Shams', a: ['abdelrahman shams', 'shams', 'abdelrahman']},
+    {n: 'Ahmed Emad', a: ['ahmed emad', 'emad']},
+    {n: 'Ahmed Hassan', a: ['ahmed hassan', 'hassan']},
+    {n: 'Ahmed Tarek', a: ['ahmed tarek', 'tarek']},
+    {n: 'Aliaa Saad', a: ['aliaa saad', 'aliaa']},
+    {n: 'Asmaa Nader', a: ['asmaa nader', 'asmaa dawood', 'asmaa']},
+    {n: 'Aya Ali', a: ['aya ali', 'aya']},
+    {n: 'Ereny Youssef', a: ['ereny youssef', 'ereny']},
+    {n: 'Habiba Mohamed', a: ['habiba mohamed', 'habiba mahmoud', 'habiba']},
+    {n: 'Mohamed Ghetas', a: ['mohamed ghetas', 'ghetas']},
+    {n: 'Mohamed Magdy', a: ['mohamed magdy', 'magdy']},
+    {n: 'Moshera Khalaf', a: ['moshera khalaf', 'moshira khalaf', 'moshera', 'moshira']},
+    {n: 'Rehab Abdelreheem', a: ['rehab abdelreheem', 'rehab salah', 'rehab']},
+    {n: 'Shahinaz Lotfy', a: ['shahinaz lotfy', 'shahinaz']},
+    {n: 'Sherouq Hassan', a: ['sherouq hassan', 'sherouk hassan', 'shrouq hassan', 'sherouq', 'sherouk']},
+    {n: 'Zainab Hegazy', a: ['zainab hegazy', 'zainab yassin', 'zainab ibrahim', 'zainab']},
+    {n: 'Fatma Mohamed', a: ['fatma mohamed', 'fatma noaman', 'fatma noman', 'fatma'], former: true},
+    {n: 'Hadeer Mohamed', a: ['hadeer mohamed', 'hadeer magdy', 'hadeer'], former: true},
+    {n: 'Yasmin', a: ['yasmin', 'yasmin ibrahim'], former: true}
+  ];
+  const evKey = s => xlNorm(s).toLowerCase();
+  const EV_ALIAS = {}; EV_PEOPLE.forEach(p => p.a.forEach(a => { EV_ALIAS[a] = p.n; }));
+  const EV_FORMER = {}; EV_PEOPLE.forEach(p => { if(p.former) EV_FORMER[p.n] = true; });
+  const evCanon = (name, unmatched) => {
+    const t = xlNorm(name);
+    if(!t) return '';
+    const hit = EV_ALIAS[t.toLowerCase()];
+    if(hit) return hit;
+    if(unmatched) unmatched.add(t);
+    return t;
+  };
+  const EV_MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+  const evMonthKey = (year, idx) => year + '-' + String(idx + 1).padStart(2, '0');
+
+  // DME.xlsx "Production" sheet -> one row per (person, month, role, project, doc, rev). A row counts for
+  // "Drawn by"; if it was also "Checked by" someone with a Rev. Score, that someone gets a 'checked' row.
+  function readEvalProd(wbData, XLSX, year, unmatched){
+    const wb = XLSX.read(wbData, {type: 'array', sheets: 'Production'});
+    const ws = wb.Sheets && wb.Sheets['Production'];
+    if(!ws) throw new Error('That workbook has no "Production" sheet. Pick D:\\Production\\DME.xlsx.');
+    const aoa = XLSX.utils.sheet_to_json(ws, {header: 1, raw: true, defval: ''});
+    const c = xlColumns(aoa[0] || [], ['date', 'year', 'month', 'project', 'doc.', 'revision', 'no. of sheets', 'score', 'drawn by', 'checked by', 'rev. score']);
+    if(c['drawn by'] < 0 || c['no. of sheets'] < 0 || c['score'] < 0) throw new Error('The "Production" sheet doesn\'t have the Drawn by / No. of sheets / Score columns.');
+    const out = [];
+    for(let i = 1; i < aoa.length; i++){
+      const r = aoa[i];
+      let month = '';
+      const my = c['year'] >= 0 ? xlNum(r[c['year']]) : 0, mi = c['month'] >= 0 ? EV_MONTHS.indexOf(xlNorm(r[c['month']]).toLowerCase()) : -1;
+      if(my > 2000 && mi >= 0) month = evMonthKey(my, mi);
+      if(!month && c['date'] >= 0) month = xlMonth(r[c['date']]);
+      if(!month || month.slice(0, 4) !== String(year)) continue;
+      const person = evCanon(r[c['drawn by']], unmatched);
+      if(!person) continue;
+      const project = c['project'] >= 0 ? xlNorm(r[c['project']]) : '', doc = c['doc.'] >= 0 ? xlNorm(r[c['doc.']]) : '', rev = c['revision'] >= 0 ? xlNorm(r[c['revision']]) : '';
+      const sheets = xlNum(r[c['no. of sheets']]);
+      out.push({person, month, role: 'drew', project, doc, rev, sheets, score: xlNum(r[c['score']]), count: 1});
+      const checker = c['checked by'] >= 0 ? evCanon(r[c['checked by']], unmatched) : '';
+      const rs = c['rev. score'] >= 0 ? xlNum(r[c['rev. score']]) : 0;
+      if(checker && rs > 0) out.push({person: checker, month, role: 'checked', project, doc, rev, sheets, score: rs, count: 1});
+    }
+    return out;
+  }
+
+  // Attendence.xlsx: people across the top, then one 7-row block per month (Required days / Required Hours /
+  // Actual days / Actual Hours / Overtime / Dayoff / Medical). Positions are found from the content, so it
+  // doesn't matter where the table starts. Rows below December (yearly totals) are ignored.
+  function readEvalAttendance(wbData, XLSX, year, unmatched){
+    const wb = XLSX.read(wbData, {type: 'array'});
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    const aoa = XLSX.utils.sheet_to_json(ws, {header: 1, raw: true, defval: ''});
+    const isName = v => typeof v === 'string' && /[a-z]/i.test(v) && v.trim().length > 1;
+    const hi = aoa.findIndex(r => r.filter(isName).length >= 5);
+    if(hi < 0) throw new Error('Couldn\'t find the row of names in the attendance workbook.');
+    const head = aoa[hi], nameCols = [];
+    let first = -1;
+    head.forEach((v, j) => { if(isName(v)){ if(first < 0) first = j; nameCols.push(j); } });
+    const metricCol = first - 1, monthCol = first - 2;
+    if(metricCol < 0 || monthCol < 0) throw new Error('The attendance workbook layout isn\'t what was expected (month and metric columns not found).');
+    const KEYS = {'required days': 'reqDays', 'required hours': 'reqHours', 'actual days': 'actDays', 'actual hours': 'actHours', 'overtime': 'overtime', 'dayoff': 'dayoff', 'medical': 'medical'};
+    const by = {};
+    let cur = -1, n = 0;
+    for(let r = hi + 1; r < aoa.length; r++){
+      const row = aoa[r];
+      const mi = EV_MONTHS.indexOf(xlNorm(row[monthCol]).toLowerCase());
+      if(mi >= 0){ cur = mi; n = 0; }
+      if(cur < 0) continue;
+      const key = KEYS[xlNorm(row[metricCol]).toLowerCase()];
+      if(!key || n >= 7){ if(n >= 7 && cur === 11) break; continue; }
+      n++;
+      nameCols.forEach(j => {
+        const v = row[j];
+        if(v === '' || v == null || typeof v !== 'number') return;
+        const person = evCanon(head[j], unmatched), month = evMonthKey(year, cur), k = person + '|' + month;
+        (by[k] = by[k] || {person, month})[key] = v;
+      });
+    }
+    // A month nobody has any actual days / hours in yet (e.g. the month in progress) isn't a row.
+    return Object.values(by).filter(o => o.actDays != null || o.actHours != null);
+  }
+
+  // "Incident report.xlsx", first sheet: a person's name (merged over their rows) next to one note per row.
+  // The name column is the first used column; the note is the column next to it. Stops at the first blank
+  // note after the list starts (anything further down is scratch work).
+  function readEvalIncidents(wbData, XLSX, unmatched){
+    const wb = XLSX.read(wbData, {type: 'array'});
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    const aoa = XLSX.utils.sheet_to_json(ws, {header: 1, raw: true, defval: ''});
+    let nameCol = -1;
+    aoa.forEach(r => r.forEach((v, j) => { if(v !== '' && v != null && (nameCol < 0 || j < nameCol)) nameCol = j; }));
+    if(nameCol < 0) throw new Error('The incident report is empty.');
+    const out = [];
+    let person = '', started = false;
+    for(let r = 0; r < aoa.length; r++){
+      const nm = xlNorm(aoa[r][nameCol]), note = xlNorm(aoa[r][nameCol + 1]);
+      if(!note){ if(started) break; continue; }
+      if(nm) person = evCanon(nm, unmatched);
+      if(!person) continue;
+      started = true;
+      out.push({person, note});
+    }
+    return out;
+  }
+
+  async function syncEval(setLabel, forcePick){
+    const dmeFile = await syncPick('file', forcePick, 'dmeFile');
+    const dir = await syncPick('dir', forcePick, 'evalDir');
+    const XLSX = await loadXlsxLib();
+    const year = /^\d{4}$/.test(dir.name) ? +dir.name : new Date().getFullYear();
+    let attFile = null, incFile = null;
+    for await (const [name, h] of dir.entries()){
+      if(h.kind !== 'file' || !/\.xls[xm]$/i.test(name) || name.startsWith('~$')) continue;
+      if(/attend/i.test(name)) attFile = h; else if(/incid|incedent/i.test(name)) incFile = h;
+    }
+    if(!attFile && !incFile) throw new Error('No "Attendence" or "Incident report" workbook was found in that folder. Pick D:\\Evaluation\\' + year + '.');
+    const unmatched = new Set(), done = [], failed = [];
+    const step = async (label, kind, fn) => {
+      try{
+        setLabel('Reading ' + label + '…');
+        const rows = await fn();
+        if(!rows.length){ failed.push(label + ': nothing found'); return; }
+        setLabel('Uploading ' + label + '…');
+        const res = await api('POST', '/api/sync/eval', {kind, rows});
+        done.push(label + ': ' + res.saved + ' rows, ' + res.people + ' people');
+      }catch(e){ failed.push(label + ': ' + ((e && e.message) || 'failed')); }
+    };
+    await step('productivity (DME)', 'prod', async () => readEvalProd(await (await dmeFile.getFile()).arrayBuffer(), XLSX, year, unmatched));
+    if(attFile) await step('attendance', 'att', async () => readEvalAttendance(await (await attFile.getFile()).arrayBuffer(), XLSX, year, unmatched));
+    else failed.push('attendance: no workbook in the folder');
+    if(incFile) await step('incident report', 'inc', async () => readEvalIncidents(await (await incFile.getFile()).arrayBuffer(), XLSX, unmatched));
+    else failed.push('incident report: no workbook in the folder');
+    alert('Evaluation ' + year + ' synced.\n\n' + (done.length ? done.join('\n') : 'Nothing was saved.')
+      + (failed.length ? '\n\nProblems:\n' + failed.join('\n') : '')
+      + (unmatched.size ? '\n\nNames not recognised (kept as written — tell me so they can be mapped): ' + Array.from(unmatched).join(', ') : ''));
+  }
+
+  let evLoaded = false, evLoading = false, evFetchedAt = 0;
+  let evData = {prod: [], att: [], inc: [], syncedAt: {}};
+  let evProgress = null;
+  let evPerson = '', evFrom = '', evTo = '', evFormer = false;
+  function clearEvaluation(){
+    evLoaded = false; evLoading = false; evFetchedAt = 0; evData = {prod: [], att: [], inc: [], syncedAt: {}}; evProgress = null;
+    evPerson = ''; evFrom = ''; evTo = ''; evFormer = false;
+    const e = document.getElementById('evaluationView'); if(e) e.innerHTML = '';
+  }
+
+  async function renderEvaluationTab(force){
+    const el = document.getElementById('evaluationView');
+    if(evLoading) return;
+    if(!force && evLoaded && Date.now() - evFetchedAt < 60000 && el.innerHTML) return;
+    evLoading = true;
+    if(!evLoaded) el.innerHTML = skeletonHtml();
+    try{
+      const [d, p] = await Promise.all([api('GET', '/api/eval'), api('GET', '/api/progress').catch(() => null)]);
+      evData = d; evProgress = p; evLoaded = true; evFetchedAt = Date.now();
+      drawEvaluation();
+    }catch(e){
+      if(!evLoaded) el.innerHTML = `<div class="notif-empty">${escapeHtml(e.message)}</div>`;
+    }finally{ evLoading = false; }
+  }
+
+  const evPct = (a, b) => b > 0 ? Math.round(a / b * 100) : null;
+  const evSigned = v => v == null ? '—' : (v > 0 ? '+' : '') + fmtHrs(v);
+  const evCell = (v, f) => v == null || v === '' ? '<span class="gm-note">–</span>' : (f ? f(v) : v);
+  const evIsRev0 = r => /^rev\.? ?0$/i.test(r || '');
+  const evDocKey = d => { const t = (d || '').toLowerCase().replace(/[^a-z]/g, ''); return t === 'sd' ? 'sd' : t === 'coordination' ? 'coord' : t === 'rfi' ? 'rfi' : t === 'rfp' ? 'rfp' : t === 'cleancopy' ? 'clean' : t === 'qs' ? 'qs' : 'other'; };
+
+  // Everything the page shows is computed from the three uploaded datasets for the chosen month range.
+  function evCompute(){
+    const inRange = m => (!evFrom || m >= evFrom) && (!evTo || m <= evTo);
+    const people = {};
+    const slot = n => people[n] = people[n] || {name: n, att: {}, prod: {}, score: 0, sheets: 0, reviews: 0, reviewScore: 0, rev: 0, docs: {}, projects: {}, att_t: {reqDays: 0, reqHours: 0, actDays: 0, actHours: 0, overtime: 0, dayoff: 0, medical: 0}, notes: []};
+    const monthSet = new Set();
+    evData.att.forEach(r => {
+      monthSet.add(r.month);
+      if(!inRange(r.month)) return;
+      const p = slot(r.person); p.att[r.month] = r;
+      ['reqDays', 'reqHours', 'actDays', 'actHours', 'overtime', 'dayoff', 'medical'].forEach(k => { p.att_t[k] += r[k] || 0; });
+    });
+    evData.prod.forEach(r => {
+      monthSet.add(r.month);
+      if(!inRange(r.month)) return;
+      const p = slot(r.person);
+      const m = p.prod[r.month] = p.prod[r.month] || {score: 0, sheets: 0, reviews: 0, rev: 0, docs: {}};
+      if(r.role === 'checked'){ m.reviews += r.count; p.reviews += r.count; p.reviewScore += r.score; return; }
+      m.score += r.score; m.sheets += r.sheets; p.score += r.score; p.sheets += r.sheets;
+      const dk = evDocKey(r.doc);
+      m.docs[dk] = (m.docs[dk] || 0) + r.sheets; p.docs[dk] = (p.docs[dk] || 0) + r.sheets;
+      if(!evIsRev0(r.rev)){ m.rev += r.sheets; p.rev += r.sheets; }
+      const pr = p.projects[r.project] = p.projects[r.project] || {sheets: 0, score: 0, docs: {}};
+      pr.sheets += r.sheets; pr.score += r.score; pr.docs[r.doc] = (pr.docs[r.doc] || 0) + r.sheets;
+    });
+    evData.inc.forEach(r => { slot(r.person).notes.push(r); });
+    // Team average score per month = mean over the people who scored that month (not zeros of people with no drawings).
+    const teamAvg = {};
+    Array.from(monthSet).forEach(m => {
+      const v = Object.values(people).map(p => p.prod[m] ? p.prod[m].score : 0).filter(x => x > 0);
+      if(v.length) teamAvg[m] = v.reduce((a, b) => a + b, 0) / v.length;
+    });
+    return {people, months: Array.from(monthSet).sort(), teamAvg, inRange};
+  }
+
+  function evBar(pct){
+    return pct == null ? '' : `<div class="bar-track" style="width:100%;"><div class="bar-fill" style="width:${Math.max(0, Math.min(100, pct))}%;"></div></div>`;
+  }
+
+  function evOverview(ev){
+    const list = Object.values(ev.people).filter(p => evFormer || !EV_FORMER[p.name]).sort((a, b) => a.name.localeCompare(b.name));
+    const maxScore = list.reduce((m, p) => Math.max(m, p.score), 0);
+    const body = list.map(p => {
+      const a = p.att_t, pct = evPct(a.actHours, a.reqHours);
+      return `<tr class="ev-row" data-ev-person="${escAttr(p.name)}" style="cursor:pointer;">
+        <td><b>${escapeHtml(p.name)}</b>${EV_FORMER[p.name] ? ' <span class="gm-note">(left)</span>' : ''}</td>
+        <td>${pct == null ? '<span class="gm-note">–</span>' : '<b>' + pct + '%</b> <span class="gm-note">' + fmtHrs(a.actHours) + ' / ' + fmtHrs(a.reqHours) + ' h</span>'}</td>
+        <td>${pct == null ? '–' : evSigned(a.overtime)}</td><td>${pct == null ? '–' : a.dayoff}</td><td>${pct == null ? '–' : a.medical}</td>
+        <td><b>${p.score ? fmtHrs(p.score) : '–'}</b></td><td style="width:12%;">${evBar(maxScore > 0 ? Math.round(p.score / maxScore * 100) : null)}</td>
+        <td>${p.sheets ? fmtHrs(p.sheets) : '–'}</td><td>${p.reviews || '–'}</td>
+        <td>${p.notes.length ? '<b>' + p.notes.length + '</b>' : '–'}</td></tr>`;
+    }).join('');
+    return list.length ? `<div style="overflow-x:auto;"><table class="dash-table"><thead><tr><th>Person</th><th>Attendance</th><th>Overtime h</th><th>Day off</th><th>Medical</th><th>Score</th><th></th><th>Sheets</th><th>Reviews</th><th>Notes</th></tr></thead><tbody>${body}</tbody></table></div>
+      <div class="dr-hint" style="margin-top:8px;">Click a person to see their month-by-month attendance and productivity, the projects they worked on, and the notes written about them. <b>Attendance</b> = actual ÷ required hours. <b>Overtime</b> is actual minus required hours (negative = short). <b>Score</b> and <b>Sheets</b> are what they drew (DME "Production": sheets × factor × difficulty); <b>Reviews</b> = sheets they checked that earned a review score.</div>`
+      : '<div class="notif-empty">Nobody matches these filters.</div>';
+  }
+
+  function evDetail(ev, p){
+    const a = p.att_t, pct = evPct(a.actHours, a.reqHours);
+    const months = ev.months.filter(m => p.att[m] || p.prod[m]);
+    const avgScore = (() => { const v = months.map(m => p.prod[m] ? p.prod[m].score : 0).filter(x => x > 0); return v.length ? v.reduce((s, x) => s + x, 0) / v.length : null; })();
+    const teamAvg = (() => { const v = months.map(m => ev.teamAvg[m]).filter(x => x > 0); return v.length ? v.reduce((s, x) => s + x, 0) / v.length : null; })();
+    const chips = [
+      pct == null ? '' : `<span class="dr-chip"><b>${pct}%</b> attendance (${fmtHrs(a.actHours)} / ${fmtHrs(a.reqHours)} h)</span>`,
+      pct == null ? '' : `<span class="dr-chip"><b>${evSigned(a.overtime)}</b> h vs required</span><span class="dr-chip"><b>${a.dayoff}</b> day off</span><span class="dr-chip"><b>${a.medical}</b> medical</span>`,
+      `<span class="dr-chip"><b>${p.score ? fmtHrs(p.score) : '—'}</b> score</span>`,
+      `<span class="dr-chip"><b>${avgScore == null ? '—' : fmtHrs(avgScore)}</b> avg / month${teamAvg == null ? '' : ' (team ' + fmtHrs(teamAvg) + ')'}</span>`,
+      `<span class="dr-chip"><b>${p.sheets ? fmtHrs(p.sheets) : '—'}</b> sheets</span>`,
+      p.reviews ? `<span class="dr-chip"><b>${p.reviews}</b> reviews done</span>` : '',
+      `<span class="dr-chip"><b>${p.notes.length}</b> note${p.notes.length === 1 ? '' : 's'}</span>`
+    ].join('');
+    const attRows = months.filter(m => p.att[m]).map(m => {
+      const r = p.att[m], q = evPct(r.actHours, r.reqHours);
+      return `<tr><td><b>${fmtMonthLabel(m)}</b></td><td>${evCell(r.reqDays)}</td><td>${evCell(r.actDays)}</td><td>${evCell(r.reqHours, fmtHrs)}</td><td>${evCell(r.actHours, fmtHrs)}</td><td>${q == null ? '–' : '<b>' + q + '%</b>'}</td><td>${r.overtime == null ? '–' : evSigned(r.overtime)}</td><td>${evCell(r.dayoff)}</td><td>${evCell(r.medical)}</td></tr>`;
+    }).join('');
+    const DOCS = [['sd', 'SD'], ['coord', 'Coordination'], ['rfi', 'RFI'], ['rfp', 'RFP'], ['clean', 'Clean Copy'], ['qs', 'QS'], ['other', 'Other']];
+    const usedDocs = DOCS.filter(([k]) => p.docs[k]);
+    const prodRows = months.filter(m => p.prod[m]).map(m => {
+      const r = p.prod[m];
+      return `<tr><td><b>${fmtMonthLabel(m)}</b></td><td><b>${r.score ? fmtHrs(r.score) : '–'}</b></td><td>${ev.teamAvg[m] ? fmtHrs(ev.teamAvg[m]) : '–'}</td><td>${r.sheets ? fmtHrs(r.sheets) : '–'}</td>${usedDocs.map(([k]) => `<td>${r.docs[k] ? fmtHrs(r.docs[k]) : '–'}</td>`).join('')}<td>${r.rev ? fmtHrs(r.rev) : '–'}</td><td>${r.reviews || '–'}</td></tr>`;
+    }).join('');
+    const projRows = Object.keys(p.projects).sort((x, y) => p.projects[y].sheets - p.projects[x].sheets).map(k => {
+      const o = p.projects[k];
+      return `<tr><td><b>${escapeHtml(k || '(No project)')}</b></td><td>${fmtHrs(o.sheets)}</td><td>${fmtHrs(o.score)}</td><td class="gm-note">${Object.keys(o.docs).sort((x, y) => o.docs[y] - o.docs[x]).map(d => escapeHtml(d || '(No type)') + ' ' + fmtHrs(o.docs[d])).join(' · ')}</td></tr>`;
+    }).join('');
+    const notes = p.notes.length ? `<ol style="margin:8px 0 0;padding-inline-start:22px;font-size:13px;line-height:1.7;">${p.notes.slice().sort((x, y) => x.order - y.order).map(n => `<li dir="auto">${escapeHtml(n.note)}</li>`).join('')}</ol>` : '<div class="notif-empty">No notes written about this person.</div>';
+    const table = (title, head, rows, empty) => `<div class="dash-card" style="margin-top:14px;"><h3 style="margin:0 0 4px;">${title}</h3>${rows ? `<div style="overflow-x:auto;"><table class="dash-table"><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="notif-empty">${empty}</div>`}</div>`;
+    return `<div class="gm-chips" style="margin:0 0 4px;">${chips}</div>
+      ${table('Productivity by month', ['Month', 'Score', 'Team avg'].concat(['Sheets'], usedDocs.map(([, l]) => l), ['Revisions', 'Reviews']), prodRows, 'No productivity rows for this person in the selected months.')}
+      ${table('Attendance by month', ['Month', 'Req. days', 'Actual days', 'Req. hours', 'Actual hours', 'Attendance', 'Overtime h', 'Day off', 'Medical'], attRows, 'No attendance rows for this person in the selected months.')}
+      ${table('Work by project', ['Project', 'Sheets', 'Score', 'By type'], projRows, 'No drawn sheets in the selected months.')}
+      <div class="dash-card" style="margin-top:14px;"><h3 style="margin:0;">Incident report / notes</h3>${notes}</div>
+      <div class="dr-hint" style="margin-top:8px;"><b>Revisions</b> = sheets drawn on Rev.1 or later (the first issue, Rev.0, is the rest). <b>Team avg</b> = the average monthly score of the people who drew that month.</div>`;
+  }
+
+  function drawEvaluation(){
+    const el = document.getElementById('evaluationView');
+    const ev = evCompute();
+    const synced = evData.syncedAt || {};
+    const has = evData.prod.length || evData.att.length || evData.inc.length;
+    if(evPerson && !ev.people[evPerson]) evPerson = '';
+    const sel = (id, label, opts, cur, allLabel) => `<label style="font-size:11.5px;color:var(--text-dim-on-ink);">${label} <select id="${id}" style="${anInputStyle}"><option value="">${allLabel}</option>${opts.map(([v, t]) => `<option value="${escAttr(v)}" ${cur === v ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('')}</select></label>`;
+    const names = Object.keys(ev.people).filter(n => evFormer || !EV_FORMER[n] || n === evPerson).sort((a, b) => a.localeCompare(b));
+    const prog = (() => {
+      const rows = evProgress && evProgress.rows || [];
+      if(!rows.length) return '';
+      const t = rows.reduce((s, r) => { ['total', 'submitted', 'approved', 'rejected', 'pending', 'remaining'].forEach(k => { s[k] += r[k] || 0; }); return s; }, {total: 0, submitted: 0, approved: 0, rejected: 0, pending: 0, remaining: 0});
+      return `<div class="gm-chips" style="margin:0 0 12px;"><span class="dr-chip">Project Progress (Dashboard, whole team):</span><span class="dr-chip"><b>${fmtHrs(t.total)}</b> drawings</span><span class="dr-chip"><b>${evPct(t.submitted, t.total) == null ? '—' : evPct(t.submitted, t.total) + '%'}</b> submitted</span><span class="dr-chip"><b>${evPct(t.approved, t.total) == null ? '—' : evPct(t.approved, t.total) + '%'}</b> approved</span><span class="dr-chip"><b>${fmtHrs(t.rejected)}</b> rejected</span><span class="dr-chip"><b>${fmtHrs(t.remaining)}</b> remaining</span></div>`;
+    })();
+    const syncInfo = ['prod', 'att', 'inc'].map(k => ({prod: 'productivity', att: 'attendance', inc: 'incident report'}[k]) + (synced[k] ? ' ' + escapeHtml(fmtSyncedAt(synced[k])) : ' — not synced')).join(' · ');
+    const who = evPerson ? ev.people[evPerson] : null;
+    el.innerHTML = `
+      <div class="dash-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+          <h3 style="margin:0;">${who ? escapeHtml(who.name) + ' — one-to-one' : 'Evaluation — everyone at a glance'}</h3>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            ${syncBtnsHtml('evSyncBtn', '⟳ Sync Evaluation', 'evChangeSrcBtn')}
+          </div>
+        </div>
+        <div style="font-size:11px;color:var(--text-dim-on-ink);margin:10px 0 12px;">Mixed from DME.xlsx (productivity), Attendence.xlsx and Incident report.xlsx · visible to you only · ${syncInfo}.</div>
+        ${prog}
+        ${has ? `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px;">
+          ${sel('evPersonSel', 'Person', names.map(n => [n, n]), evPerson, 'Everyone')}
+          ${sel('evFromSel', 'From', ev.months.map(m => [m, fmtMonthLabel(m)]), evFrom, 'Start')}
+          ${sel('evToSel', 'To', ev.months.map(m => [m, fmtMonthLabel(m)]), evTo, 'End')}
+          <label style="font-size:11.5px;color:var(--text-dim-on-ink);"><input type="checkbox" id="evFormerChk" ${evFormer ? 'checked' : ''}> include people who left</label>
+          ${who ? '<button type="button" class="gm-link" id="evBackBtn">← everyone</button>' : ''}
+        </div>
+        ${who ? evDetail(ev, who) : evOverview(ev)}`
+        : `<div class="notif-empty">No data yet — press “Sync Evaluation”, choose D:\\Production\\DME.xlsx, then the D:\\Evaluation\\2026 folder (it holds Attendence.xlsx and Incident report.xlsx).</div>`}
+      </div>`;
+    wireEvaluation();
+  }
+
+  function wireEvaluation(){
+    const $ = id => document.getElementById(id);
+    const rerender = () => { const y = window.scrollY; drawEvaluation(); window.scrollTo(0, y); };
+    [['evPersonSel', v => { evPerson = v; }], ['evFromSel', v => { evFrom = v; }], ['evToSel', v => { evTo = v; }]].forEach(([id, set]) => {
+      const s = $(id); if(s) s.addEventListener('change', () => { set(s.value); rerender(); });
+    });
+    const fm = $('evFormerChk'); if(fm) fm.addEventListener('change', () => { evFormer = fm.checked; rerender(); });
+    const back = $('evBackBtn'); if(back) back.addEventListener('click', () => { evPerson = ''; rerender(); });
+    document.querySelectorAll('#evaluationView .ev-row').forEach(tr => tr.addEventListener('click', () => { evPerson = tr.dataset.evPerson; rerender(); window.scrollTo(0, 0); }));
+    const sync = $('evSyncBtn'), change = $('evChangeSrcBtn');
+    const go = force => runSync(sync, async setLabel => { await syncEval(setLabel, force); await renderEvaluationTab(true); });
+    if(sync) sync.addEventListener('click', () => go(false));
+    if(change) change.addEventListener('click', () => go(true));
   }
 
   function wireLogInteractions(){
