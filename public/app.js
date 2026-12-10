@@ -3792,6 +3792,10 @@
       const r = p.prod[m];
       return `<tr><td><b>${fmtMonthLabel(m)}</b></td><td><b>${r.score ? fmtHrs(r.score) : '–'}</b></td><td>${ev.teamAvg[m] ? fmtHrs(ev.teamAvg[m]) : '–'}</td><td>${r.sheets ? fmtHrs(r.sheets) : '–'}</td>${usedDocs.map(([k]) => `<td>${r.docs[k] ? fmtHrs(r.docs[k]) : '–'}</td>`).join('')}<td>${r.rev ? fmtHrs(r.rev) : '–'}</td><td>${r.reviews || '–'}</td></tr>`;
     }).join('');
+    // Total rows. Team avg total = the team's monthly averages added up over the same months, so it is comparable to the person's total score.
+    const prodMonths = months.filter(m => p.prod[m]);
+    const attTotalRow = attRows ? `<tr style="font-weight:700;"><td>Total</td><td>${fmtHrs(a.reqDays)}</td><td>${fmtHrs(a.actDays)}</td><td>${fmtHrs(a.reqHours)}</td><td>${fmtHrs(a.actHours)}</td><td>${pct == null ? '–' : pct + '%'}</td><td>${evSigned(a.overtime)}</td><td>${fmtHrs(a.dayoff)}</td><td>${fmtHrs(a.medical)}</td></tr>` : '';
+    const prodTotalRow = prodRows ? `<tr style="font-weight:700;"><td>Total</td><td>${p.score ? fmtHrs(p.score) : '–'}</td><td>${prodMonths.some(m => ev.teamAvg[m]) ? fmtHrs(prodMonths.reduce((s, m) => s + (ev.teamAvg[m] || 0), 0)) : '–'}</td><td>${p.sheets ? fmtHrs(p.sheets) : '–'}</td>${usedDocs.map(([k]) => `<td>${p.docs[k] ? fmtHrs(p.docs[k]) : '–'}</td>`).join('')}<td>${p.rev ? fmtHrs(p.rev) : '–'}</td><td>${p.reviews || '–'}</td></tr>` : '';
     const projRows = Object.keys(p.projects).sort((x, y) => p.projects[y].sheets - p.projects[x].sheets).map(k => {
       const o = p.projects[k];
       return `<tr><td><b>${escapeHtml(k || '(No project)')}</b></td><td>${fmtHrs(o.sheets)}</td><td>${fmtHrs(o.score)}</td><td class="gm-note">${Object.keys(o.docs).sort((x, y) => o.docs[y] - o.docs[x]).map(d => escapeHtml(d || '(No type)') + ' ' + fmtHrs(o.docs[d])).join(' · ')}</td></tr>`;
@@ -3799,8 +3803,8 @@
     const notes = p.notes.length ? `<ol style="margin:8px 0 0;padding-inline-start:22px;font-size:13px;line-height:1.7;">${p.notes.slice().sort((x, y) => x.order - y.order).map(n => `<li dir="auto">${escapeHtml(n.note)}</li>`).join('')}</ol>` : '<div class="notif-empty">No notes written about this person.</div>';
     const table = (title, head, rows, empty) => `<div class="dash-card" style="margin-top:14px;"><h3 style="margin:0 0 4px;">${title}</h3>${rows ? `<div style="overflow-x:auto;"><table class="dash-table"><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="notif-empty">${empty}</div>`}</div>`;
     return `<div class="gm-chips" style="margin:0 0 4px;">${chips}</div>
-      ${table('Productivity by month', ['Month', 'Score', 'Team avg'].concat(['Sheets'], usedDocs.map(([, l]) => l), ['Revisions', 'Reviews']), prodRows, 'No productivity rows for this person in the selected months.')}
-      ${table('Attendance by month', ['Month', 'Req. days', 'Actual days', 'Req. hours', 'Actual hours', 'Attendance', 'Overtime h', 'Day off', 'Medical'], attRows, 'No attendance rows for this person in the selected months.')}
+      ${table('Productivity by month', ['Month', 'Score', 'Team avg'].concat(['Sheets'], usedDocs.map(([, l]) => l), ['Revisions', 'Reviews']), prodRows + prodTotalRow, 'No productivity rows for this person in the selected months.')}
+      ${table('Attendance by month', ['Month', 'Req. days', 'Actual days', 'Req. hours', 'Actual hours', 'Attendance', 'Overtime h', 'Day off', 'Medical'], attRows + attTotalRow, 'No attendance rows for this person in the selected months.')}
       ${table('Work by project', ['Project', 'Sheets', 'Score', 'By type'], projRows, 'No drawn sheets in the selected months.')}
       <div class="dash-card" style="margin-top:14px;"><h3 style="margin:0;">Incident report / notes</h3>${notes}</div>
       <div class="dr-hint" style="margin-top:8px;"><b>Revisions</b> = sheets drawn on Rev.1 or later (the first issue, Rev.0, is the rest). <b>Team avg</b> = the average monthly score of the people who drew that month.</div>`;
