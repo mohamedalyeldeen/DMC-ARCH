@@ -587,3 +587,4 @@ being lumped under "Team member."
 
 - Retired projects "MV-North Coast", "Sodic - June - North coast" and "Sa'aada-Lagoon landscape" were removed from the Daily Report project list (their hours moved to Evia / Skala / Rhodes or Engineering Building in the workbooks).
 - Hours logged with no project (leave / absence / permission rows) are charged to **Engineering Building** at Sync time, so "(No project)" no longer appears.
+- In Analysis, rows with no type plus the types Review, Design Check, DR RF UP and As Built are reported together as the type **Engineering Building** (drawing weights are still computed from the original type before grouping).

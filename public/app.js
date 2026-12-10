@@ -3293,6 +3293,11 @@
   const anInputStyle = 'padding:6px 8px;border-radius:3px;border:1px solid var(--line-on-ink);background:var(--ink);color:var(--text-on-ink);font-size:12px;';
   const anBlankFilters = () => ({from: '', to: '', person: '', project: '', type: '', rev: ''});
   const anTypeLabel = t => /^shop drawings$/i.test(t) ? 'Shop Drawings (SD)' : t;
+  // Overhead / support work is reported as one "Engineering Building" type: rows with no type, plus
+  // Review, Design Check, DR RF UP and As Built.
+  const AN_OVERHEAD_TYPES = ['(no type)', 'review', 'design check', 'dr rf up', 'as built'];
+  const anGroupType = t => AN_OVERHEAD_TYPES.indexOf(String(t || '').trim().toLowerCase()) >= 0 ? 'Engineering Building' : t;
+  const anGroupRows = rows => (rows || []).map(r => Object.assign({}, r, {type: anGroupType(r.type)}));
   const fmtMoney = v => Math.round(v || 0).toLocaleString('en-US');
   const fmtRatio = v => v == null ? '—' : (Math.round(v * 10) / 10).toLocaleString('en-US');
   const fmtDwgs = v => v > 0 ? fmtHrs(v) : '—';
@@ -3317,7 +3322,7 @@
         isOwner() ? api('GET', '/api/costs').catch(() => null) : Promise.resolve(null)
       ]);
       const changed = !anLoaded || d.syncedAt !== anData.syncedAt || (c && c.syncedAt) !== (anCost && anCost.syncedAt);
-      anData = {rows: d.rows || [], syncedAt: d.syncedAt || ''}; anCost = c; anLoaded = true; anFetchedAt = Date.now();
+      anData = {rows: anGroupRows(d.rows), syncedAt: d.syncedAt || ''}; anCost = c ? Object.assign({}, c, {rows: anGroupRows(c.rows)}) : null; anLoaded = true; anFetchedAt = Date.now();
       if(changed || force) drawAnalysis();
     }catch(e){
       if(!anLoaded) el.innerHTML = `<div class="notif-empty">${escapeHtml(e.message)}</div>`;
