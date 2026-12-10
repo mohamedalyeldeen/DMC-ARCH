@@ -2965,7 +2965,7 @@
   }
 
   // Weighted drawings, same idea as the Productivity formula: only REV.0 counts; SD BIM = 2.5,
-  // SD CAD = 1, RFP / Clean Copy / As Built / QS = 1; every other type (RFI, Modeling, Coordination,
+  // SD CAD = 1, RFP / QS = 1, Clean Copy / As Built = 0.5; every other type (RFI, Modeling, Coordination,
   // Review, Design Check…) = 0. Drawings still "on progress" (DWGS Status) are not counted yet.
   function weightedDrawings(type, subtype, rev, n, status){
     if(!(n > 0)) return 0;
@@ -2973,7 +2973,8 @@
     if(/on progress/i.test(status)) return 0;
     const t = type.toLowerCase().replace(/[^a-z]/g, '');
     if(t === 'shopdrawings') return n * (/bim/i.test(subtype) ? 2.5 : 1);
-    if(t === 'rfp' || t === 'cleancopy' || t === 'asbuilt' || t === 'qs') return n;
+    if(t === 'rfp' || t === 'qs') return n;
+    if(t === 'cleancopy' || t === 'asbuilt') return n * 0.5;
     return 0;
   }
   // Team folder of Daily Report workbooks -> Normal Hours + weighted drawings per (person, month, project, type, rev).
@@ -3382,7 +3383,7 @@
     return {
       tsv: tsv.join('\n'),
       html: groups.length ? `<div style="overflow-x:auto;"><table class="dash-table"><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${body}${totalRow}</tbody></table></div>
-        <div class="dr-hint" style="margin-top:8px;">Click a row to see ${byType ? 'its revisions' : 'how the hours split between people'}. <b>Weighted drawings</b> follow the Productivity formula: REV.0 only — SD BIM ×2.5, SD CAD ×1, RFP / Clean Copy / As Built / QS ×1; other types and revisions count 0. <b>Hours / drawing</b> = Normal Hours ÷ weighted drawings for the rows selected by the filters (so hours on revisions, Modeling, Coordination, RFI… add to the time but not to the drawing count; pick REV.0 for first-issue time only).</div>`
+        <div class="dr-hint" style="margin-top:8px;">Click a row to see ${byType ? 'its revisions' : 'how the hours split between people'}. <b>Weighted drawings</b> follow the Productivity formula: REV.0 only — SD BIM ×2.5, SD CAD ×1, RFP / QS ×1, Clean Copy / As Built ×0.5; other types and revisions count 0. <b>Hours / drawing</b> = Normal Hours ÷ weighted drawings for the rows selected by the filters (so hours on revisions, Modeling, Coordination, RFI… add to the time but not to the drawing count; pick REV.0 for first-issue time only).</div>`
         : '<div class="notif-empty">No hours match these filters.</div>'
     };
   }
