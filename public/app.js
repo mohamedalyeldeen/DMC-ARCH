@@ -2964,7 +2964,19 @@
     alert('Synced ' + res.saved + ' projects from ' + file.name + '.');
   }
 
-  // Team folder of Daily Report workbooks -> Normal Hours + drawings per (person, month, project, type, rev).
+  // Weighted drawings, same idea as the Productivity formula: only REV.0 counts; SD BIM = 2.5,
+  // SD CAD = 1, RFP / Clean Copy / As Built / QS = 1; every other type (RFI, Modeling, Coordination,
+  // Review, Design Check…) = 0. Drawings still "on progress" (DWGS Status) are not counted yet.
+  function weightedDrawings(type, subtype, rev, n, status){
+    if(!(n > 0)) return 0;
+    if(!/^rev\.? ?0$/i.test(rev)) return 0;
+    if(/on progress/i.test(status)) return 0;
+    const t = type.toLowerCase().replace(/[^a-z]/g, '');
+    if(t === 'shopdrawings') return n * (/bim/i.test(subtype) ? 2.5 : 1);
+    if(t === 'rfp' || t === 'cleancopy' || t === 'asbuilt' || t === 'qs') return n;
+    return 0;
+  }
+  // Team folder of Daily Report workbooks -> Normal Hours + weighted drawings per (person, month, project, type, rev).
   // The picked folder is "Architectural", which holds "Team" (current engineers) and "OLD"
   // (people who left). If someone picks "Team" itself, just that folder is read.
   async function dailyReportDirs(root){
@@ -2993,14 +3005,14 @@
         const ws = wb.Sheets && wb.Sheets['Database'];
         if(!ws){ skipped.push(h.name + ' (no Database sheet)'); continue; }
         const aoa = XLSX.utils.sheet_to_json(ws, {header: 1, raw: true, defval: ''});
-        const c = xlColumns(aoa[0] || [], ['date', 'project', 'type', 'rev no.', 'normal hours', 'no of dwgs']);
+        const c = xlColumns(aoa[0] || [], ['date', 'project', 'type', 'subtype', 'rev no.', 'normal hours', 'no of dwgs', 'dwgs status']);
         if(c['date'] < 0 || c['normal hours'] < 0){ skipped.push(h.name + ' (columns not found)'); continue; }
         const person = h.name.replace(/\.[^.]+$/, '');
         for(let r = 1; r < aoa.length; r++){
           const row = aoa[r];
           const hours = xlNum(row[c['normal hours']]);
-          const dwgs = c['no of dwgs'] >= 0 ? xlNum(row[c['no of dwgs']]) : 0;
-          if(!(hours > 0) && !(dwgs > 0)) continue;
+          const nDw = c['no of dwgs'] >= 0 ? xlNum(row[c['no of dwgs']]) : 0;
+          if(!(hours > 0) && !(nDw > 0)) continue;
           const month = xlMonth(row[c['date']]);
           if(!month) continue;
           const project = c['project'] >= 0 ? xlNorm(row[c['project']]) : '';
@@ -3008,7 +3020,9 @@
           const rev = c['rev no.'] >= 0 ? xlNorm(row[c['rev no.']]) : '';
           const k = [person, month, project, type, rev].join('|').toLowerCase();
           const o = by[k] = by[k] || {person, month, project, type, rev, hours: 0, dwgs: 0};
-          o.hours += Math.max(0, hours); o.dwgs += dwgs;
+          const sub = c['subtype'] >= 0 ? xlNorm(row[c['subtype']]) : '';
+          const st = c['dwgs status'] >= 0 ? xlNorm(row[c['dwgs status']]) : '';
+          o.hours += Math.max(0, hours); o.dwgs += weightedDrawings(type, sub, rev, nDw, st);
         }
       }catch(e){ skipped.push(h.name + ' (' + ((e && e.message) || 'unreadable') + ')'); }
     }
@@ -3338,7 +3352,7 @@
     const max = groups.length ? Math.max.apply(null, groups.map(g => g.hours)) : 0;
     const tot = groups.reduce((t, g) => { t.hours += g.hours; t.dwgs += g.dwgs; t.cost += g.cost; t.cHours += g.cHours; t.cDwgs += g.cDwgs; return t; }, {hours: 0, dwgs: 0, cost: 0, cHours: 0, cDwgs: 0});
     const costCells = o => cost ? `<td>${o.cHours || o.cost ? fmtMoney(o.cost) : '—'}</td><td>${fmtRatio(anCpd(o))}</td>` : '';
-    const head = [byType ? 'Type' : 'Project', 'Hours', '% of total', '', 'Drawings', 'Hours / drawing'].concat(cost ? ['Cost', 'Cost / drawing'] : [], byType ? [] : ['People']);
+    const head = [byType ? 'Type' : 'Project', 'Hours', '% of total', '', 'Weighted drawings', 'Hours / drawing'].concat(cost ? ['Cost', 'Cost / drawing'] : [], byType ? [] : ['People']);
     const tsv = [head.filter(h => h).join('\t')];
     const body = groups.map(g => {
       const open = anOpen.has(g.key);
@@ -3368,7 +3382,7 @@
     return {
       tsv: tsv.join('\n'),
       html: groups.length ? `<div style="overflow-x:auto;"><table class="dash-table"><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${body}${totalRow}</tbody></table></div>
-        <div class="dr-hint" style="margin-top:8px;">Click a row to see ${byType ? 'its revisions' : 'how the hours split between people'}. <b>Hours / drawing</b> = Normal Hours ÷ “NO OF DWGS” for the rows selected by the filters (types such as Modeling or Coordination have hours but no drawings, so they show “—” on their own).</div>`
+        <div class="dr-hint" style="margin-top:8px;">Click a row to see ${byType ? 'its revisions' : 'how the hours split between people'}. <b>Weighted drawings</b> follow the Productivity formula: REV.0 only — SD BIM ×2.5, SD CAD ×1, RFP / Clean Copy / As Built / QS ×1; other types and revisions count 0. <b>Hours / drawing</b> = Normal Hours ÷ weighted drawings for the rows selected by the filters (so hours on revisions, Modeling, Coordination, RFI… add to the time but not to the drawing count; pick REV.0 for first-issue time only).</div>`
         : '<div class="notif-empty">No hours match these filters.</div>'
     };
   }
@@ -3377,7 +3391,7 @@
 
   const AN_METRICS = {
     hours: {label: 'Hours', val: o => o.hours, fmt: v => v ? fmtHrs(v) : '', cost: false},
-    dwgs: {label: 'Drawings', val: o => o.dwgs, fmt: v => v ? fmtHrs(v) : '', cost: false},
+    dwgs: {label: 'Weighted drawings', val: o => o.dwgs, fmt: v => v ? fmtHrs(v) : '', cost: false},
     hpd: {label: 'Hours / drawing', val: anHpd, fmt: v => v == null ? '' : fmtRatio(v), cost: false},
     cost: {label: 'Cost', val: o => o.cHours || o.cost ? o.cost : null, fmt: v => v == null ? '' : fmtMoney(v), cost: true},
     cpd: {label: 'Cost / drawing', val: anCpd, fmt: v => v == null ? '' : fmtMoney(v), cost: true}
@@ -3416,7 +3430,7 @@
     const sel = (id, label, opts, cur, allLabel) => `<label style="font-size:11.5px;color:var(--text-dim-on-ink);">${label} <select id="${id}" style="${anInputStyle}"><option value="">${allLabel}</option>${opts.map(([v, t]) => `<option value="${escAttr(v)}" ${cur === v ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('')}</select></label>`;
     const body = !all.length
       ? `<div class="notif-empty">${isOwner() ? 'No data yet — press “Sync from Daily Reports” and choose the Architectural folder (T:\\Eng.Tarek-work status\\Daily Reports\\Architectural — it holds Team and OLD).' : 'The hours haven\'t been synced yet.'}</div>`
-      : `<div class="gm-chips" style="margin:0 0 12px;"><span class="dr-chip"><b>${fmtHrs(totalHrs)}</b> hours</span><span class="dr-chip"><b>${totalDw > 0 ? fmtHrs(totalDw) : '—'}</b> drawings</span><span class="dr-chip"><b>${totalDw > 0 ? fmtRatio(totalHrs / totalDw) : '—'}</b> hours / drawing</span><span class="dr-chip"><b>${nProjects}</b> project${nProjects === 1 ? '' : 's'}</span><span class="dr-chip"><b>${nPeople}</b> ${nPeople === 1 ? 'person' : 'people'}</span></div>
+      : `<div class="gm-chips" style="margin:0 0 12px;"><span class="dr-chip"><b>${fmtHrs(totalHrs)}</b> hours</span><span class="dr-chip"><b>${totalDw > 0 ? fmtHrs(totalDw) : '—'}</b> weighted drawings</span><span class="dr-chip"><b>${totalDw > 0 ? fmtRatio(totalHrs / totalDw) : '—'}</b> hours / drawing</span><span class="dr-chip"><b>${nProjects}</b> project${nProjects === 1 ? '' : 's'}</span><span class="dr-chip"><b>${nPeople}</b> ${nPeople === 1 ? 'person' : 'people'}</span></div>
         ${anMode === 'month' ? `<div style="margin:0 0 10px;"><label style="font-size:11.5px;color:var(--text-dim-on-ink);">Show <select id="anMetric" style="${anInputStyle}">${Object.keys(AN_METRICS).filter(k => cost || !AN_METRICS[k].cost).map(k => `<option value="${k}" ${anMetric === k ? 'selected' : ''}>${AN_METRICS[k].label}</option>`).join('')}</select></label></div>` : ''}
         ${view.html}`;
     el.innerHTML = `
