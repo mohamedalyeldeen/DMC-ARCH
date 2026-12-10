@@ -15,7 +15,11 @@ const gamesLib = require('./lib/games');
 
 const app = express();
 app.use(cors());
-app.use(express.json());
+// The owner's data-sync uploads (/api/sync/*) are bigger than the 100 KB default;
+// everything else keeps the default limit.
+const jsonDefault = express.json();
+const jsonSync = express.json({ limit: '3mb' });
+app.use((req, res, next) => (req.path.startsWith('/api/sync/') ? jsonSync : jsonDefault)(req, res, next));
 app.use(express.static(path.join(__dirname, 'public')));
 
 // Holidays rarely change but every date-math route (task create/edit/move,
@@ -428,23 +432,6 @@ app.post('/api/auth/change-password', requireAuth, async (req, res) => {
 });
 
 // ---------- STATE ----------
-// Capacity is a planning view for whoever assigns work — owner, team leads,
-// seniors, and viewers (read-only oversight).
-app.get('/api/capacity', requireAuth, async (req, res) => {
-  try {
-    if (!isTeamWide(req.user)) throw new Error('FORBIDDEN');
-    const [membersRaw, tasksAll] = await Promise.all([readTab('Members'), readTab('Tasks')]);
-    // Everyone who passes isTeamWide (owner, viewer, team leader, senior)
-    // sees every member's capacity now — team leaders/seniors reach across
-    // every team, so they need full visibility to plan around it.
-    const capacity = membersRaw.filter(m => !m.isViewer).map(m => {
-      const c = scheduler.engineerCapacity(tasksAll, m.id);
-      return { id: m.id, name: m.name, teamId: m.teamId, ...c };
-    });
-    res.json({ capacity });
-  } catch (e) { sendErr(res, e); }
-});
-
 // ---------- WORK DAYS (productivity) ----------
 // Owner-only entry of monthly attendance per engineer. Read access is
 // scoped the same way as everywhere else — a team leader only sees their
@@ -481,36 +468,84 @@ app.post('/api/workdays', requireAuth, requireOwner, async (req, res) => {
   } catch (e) { sendErr(res, e); }
 });
 
-// ---------- PROJECT TARGETS (progress) ----------
-// Owner-only entry of the total drawings expected for a project. Readable
-// by anyone (it's not sensitive, and members benefit from seeing overall
-// project progress) — only the write is restricted.
-app.get('/api/project-targets', requireAuth, async (req, res) => {
+// ---------- DATA SYNC: Project Progress + Analysis ----------
+// The numbers live in Excel workbooks on the owner's PC / network drive
+// (D:\Production\Dashboard.xlsx and the team's daily-report workbooks), which
+// the hosted server can't reach. The owner's browser reads them when the owner
+// presses a Sync button, summarises them, and uploads the summary here; each
+// upload replaces the whole tab. Only the owner can upload.
+const syncFail = msg => { const err = new Error('BAD_REQUEST'); err.userMessage = msg; return err; };
+const syncText = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max);
+const syncNum = (v, lo, hi) => { const n = Number(v); return isFinite(n) ? Math.max(lo, Math.min(hi, n)) : 0; };
+// Same project written in different ways across workbooks ("EVIA" / "Evia",
+// stray spaces) — match the Daily Report list case-insensitively so it groups as one.
+const canonProject = name => {
+  const t = syncText(name, 120);
+  const hit = dailyReport.PROJECTS.find(p => p.trim().toLowerCase() === t.toLowerCase());
+  return hit ? hit.trim() : t;
+};
+
+// Project Progress (readable by everyone signed in — members benefit from
+// seeing overall progress; only the upload is restricted).
+app.get('/api/progress', requireAuth, async (req, res) => {
   try {
-    const rows = await readTab('ProjectTargets').catch(() => []);
-    res.json({ targets: rows });
+    const rows = await readTab('ProgressSync').catch(() => []);
+    res.set('Cache-Control', 'no-store');
+    res.json({ rows, syncedAt: rows.length ? rows[0].syncedAt : '' });
   } catch (e) { sendErr(res, e); }
 });
 
-app.post('/api/project-targets', requireAuth, requireOwner, async (req, res) => {
+app.post('/api/sync/progress', requireAuth, requireOwner, async (req, res) => {
   try {
-    const { zone, project } = req.body;
-    if (!zone || !project) throw new Error('BAD_REQUEST');
-    if (!ZONE_PROJECTS[zone] || !ZONE_PROJECTS[zone].includes(project)) throw new Error('BAD_REQUEST');
-    const targetDrawings = Math.max(0, parseInt(req.body.targetDrawings, 10) || 0);
-    // Drawings already delivered on this project before it started being
-    // tracked in the app — added to the in-app completed count so progress
-    // % reflects reality for projects that were already underway.
-    const startingDrawings = Math.max(0, parseInt(req.body.startingDrawings, 10) || 0);
-    let saved;
-    await updateTabSafe('ProjectTargets', rows => {
-      let row = rows.find(r => r.zone === zone && r.project === project);
-      if (row) { row.targetDrawings = targetDrawings; row.startingDrawings = startingDrawings; }
-      else { row = { id: genId('pt'), zone, project, targetDrawings, startingDrawings }; rows.push(row); }
-      saved = row;
-      return rows;
+    const raw = req.body.rows;
+    if (!Array.isArray(raw) || !raw.length) throw syncFail('No project rows found in that file.');
+    if (raw.length > 500) throw syncFail('Too many projects in that file.');
+    const syncedAt = new Date().toISOString();
+    const byKey = {};
+    raw.forEach(r => {
+      const zone = syncText(r && r.zone, 80), project = syncText(r && r.project, 120);
+      if (!zone || !project) return;
+      const o = byKey[zone.toLowerCase() + '|' + project.toLowerCase()] = byKey[zone.toLowerCase() + '|' + project.toLowerCase()]
+        || { zone, project, total: 0, submitted: 0, approved: 0, rejected: 0, pending: 0, remaining: 0, syncedAt };
+      ['total', 'submitted', 'approved', 'rejected', 'pending', 'remaining'].forEach(k => { o[k] += syncNum(r[k], -1e7, 1e7); });
     });
-    res.json(saved);
+    const rows = Object.values(byKey);
+    if (!rows.length) throw syncFail('No project rows found in that file.');
+    await updateTab('ProgressSync', () => rows);
+    res.json({ saved: rows.length, syncedAt });
+  } catch (e) { sendErr(res, e); }
+});
+
+// Analysis: Normal Hours per person / month / project from the Daily Report
+// workbooks. Everyone who can see team-wide views (owner, viewers, team
+// leaders, seniors) can read it; a plain member can't see colleagues' hours.
+app.get('/api/hours', requireAuth, async (req, res) => {
+  try {
+    if (!isTeamWide(req.user)) throw new Error('FORBIDDEN');
+    const rows = await readTab('HoursSync').catch(() => []);
+    res.set('Cache-Control', 'no-store');
+    res.json({ rows: rows.map(r => ({ person: r.person, month: r.month, project: r.project, hours: r.hours, dwgs: r.dwgs })), syncedAt: rows.length ? rows[0].syncedAt : '' });
+  } catch (e) { sendErr(res, e); }
+});
+
+app.post('/api/sync/hours', requireAuth, requireOwner, async (req, res) => {
+  try {
+    const raw = req.body.rows;
+    if (!Array.isArray(raw) || !raw.length) throw syncFail('No hours found in those files.');
+    if (raw.length > 15000) throw syncFail('Too many rows in that upload.');
+    const syncedAt = new Date().toISOString();
+    const byKey = {};
+    raw.forEach(r => {
+      const person = syncText(r && r.person, 80), month = syncText(r && r.month, 7), project = canonProject(r && r.project) || '(No project)';
+      if (!person || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return;
+      const k = person.toLowerCase() + '|' + month + '|' + project.toLowerCase();
+      const o = byKey[k] = byKey[k] || { person, month, project, hours: 0, dwgs: 0, syncedAt };
+      o.hours += syncNum(r.hours, 0, 1e5); o.dwgs += syncNum(r.dwgs, 0, 1e6);
+    });
+    const rows = Object.values(byKey).map(o => Object.assign(o, { hours: Math.round(o.hours * 100) / 100 }));
+    if (!rows.length) throw syncFail('No hours found in those files.');
+    await updateTab('HoursSync', () => rows);
+    res.json({ saved: rows.length, people: new Set(rows.map(r => r.person)).size, syncedAt });
   } catch (e) { sendErr(res, e); }
 });
 

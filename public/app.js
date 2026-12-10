@@ -10,9 +10,6 @@
   let state = {teams:[], members:[], tasks:[], dashboardTasks:[]};
   let filter = null;    // null | {type:'member'|'team', id}
   let activeTab = 'board';
-  let capacityLoaded = false;
-  let capacityData = [];
-  let capacitySortMode = 'availability'; // 'availability' | 'capacity'
   let evaFilters = { engineer:'', team:'', from:'', to:'' };
   let modalOpenFlag = false;
   // no working-copy needed anymore — checklists are 100% template-driven,
@@ -240,8 +237,7 @@
     hasEverLoadedState = false;
     hideConnectionBanner();
     clearUndo();
-    capacityLoaded = false;
-    capacityData = [];
+    clearAnalysis(); // next login must not see the previous person's data
     clearGames();
     clearPcPasswords(); // next login must not see the previous person's device passwords
     drLoadedKey = null; drRows = []; drMemberId = null; drDirty = false; drMode = 'daily'; alLoadedKey = null; alData = null; // next login must not see the previous person's report
@@ -277,7 +273,7 @@
   function isSenior(){ return session && session.role==='senior'; }
   function isViewer(){ return session && session.role==='viewer'; }
   // Viewers see the full board like a leader would (whole-board visibility,
-  // team filters, capacity/dashboard) but can never act on anything — see
+  // team filters, dashboard) but can never act on anything — see
   // canManageThisTask()/canAssignThisTask() below, which are the actual
   // permission gates and deliberately exclude them. Seniors get the same
   // team-wide read visibility as team leads (they need to see teammates to
@@ -387,7 +383,7 @@
     renderNotifBadge();
     renderChatBadge();
     renderSidebar();
-    document.getElementById('tabCapacityBtn').style.display = isLeaderLike() ? 'inline-block' : 'none';
+    document.getElementById('tabAnalysisBtn').style.display = isLeaderLike() ? 'inline-block' : 'none';
     document.getElementById('tabPcPasswordBtn').style.display = isViewer() ? 'none' : 'inline-block';
     document.getElementById('tabGamesBtn').style.display = isViewer() ? 'none' : 'inline-block';
     document.getElementById('myStatsBtn').style.display = (isOwner() || isViewer()) ? 'none' : 'inline-block';
@@ -401,7 +397,7 @@
     document.getElementById('dailyReportView').style.display='none';
     document.getElementById('pcPasswordView').style.display='none';
     document.getElementById('gamesView').style.display='none';
-    document.getElementById('capacityView').style.display='none';
+    document.getElementById('analysisView').style.display='none';
     document.getElementById('bulkAssignBtn').style.display='none';
     document.getElementById('dueTodayBtn').style.display='none';
     if(activeTab==='board'){
@@ -453,11 +449,11 @@
       document.getElementById('gamesView').style.display='block';
       document.getElementById('newTaskBtn').style.display='none';
       renderGamesTab();
-    } else {
-      document.getElementById('viewTitle').textContent = 'Capacity';
-      document.getElementById('capacityView').style.display='block';
+    } else if(activeTab==='analysis' && isLeaderLike()){
+      document.getElementById('viewTitle').textContent = 'Analysis';
+      document.getElementById('analysisView').style.display='block';
       document.getElementById('newTaskBtn').style.display='none';
-      loadAndRenderCapacity();
+      renderAnalysisTab();
     }
     renderStats();
   }
@@ -565,7 +561,7 @@
     catch(e){ alert(e.message); }
   });
 
-  const ALL_TAB_BTNS = ['tabBoardBtn','tabGanttBtn','tabDashBtn','tabLogBtn','tabProdDashBtn','tabProjectProgressBtn','tabDailyReportBtn','tabPcPasswordBtn','tabGamesBtn','tabCapacityBtn'];
+  const ALL_TAB_BTNS = ['tabBoardBtn','tabGanttBtn','tabDashBtn','tabLogBtn','tabProdDashBtn','tabProjectProgressBtn','tabDailyReportBtn','tabPcPasswordBtn','tabGamesBtn','tabAnalysisBtn'];
   function activateTab(name, btnId){
     activeTab = name;
     pcShown.clear(); // revealed passwords re-mask whenever the tab changes
@@ -582,8 +578,8 @@
   // on every ~8s poll, so animating the elements directly would replay the
   // whole entrance (and flicker) every few seconds. See the Motion section
   // of styles.css.
-  const VIEW_IDS = ['board','ganttView','dashboardView','logView','prodDashboardView','projectProgressView','dailyReportView','pcPasswordView','gamesView','capacityView'];
-  const COUNT_SELECTOR = '.dash-stat .num, .prod-rate, .donut-center-num, .capacity-pct-label';
+  const VIEW_IDS = ['board','ganttView','dashboardView','logView','prodDashboardView','projectProgressView','dailyReportView','pcPasswordView','gamesView','analysisView'];
+  const COUNT_SELECTOR = '.dash-stat .num, .prod-rate, .donut-center-num';
   let enterUntil = 0;
   let enterTimer = null;
   const prefersReducedMotion = ()=> !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -625,7 +621,7 @@
   }
   function countUpWithin(root){ root.querySelectorAll(COUNT_SELECTOR).forEach(countUpEl); }
   (function watchForLateContent(){
-    // Capacity / Log / Project Progress fill in after a fetch, a moment after
+    // Log / Project Progress / Analysis fill in after a fetch, a moment after
     // the tab opens — still inside the entrance window, so catch them here.
     const host = document.querySelector('.board-wrap');
     if(!host || !window.MutationObserver) return;
@@ -673,7 +669,7 @@
     if(gmScreen==='list' || gmScreen==='detail' || gmScreen==='result'){ gmScreen = 'list'; gmDetail = null; gmResult = null; gmLoaded = false; }
     activateTab('games','tabGamesBtn');
   });
-  document.getElementById('tabCapacityBtn').addEventListener('click', ()=> activateTab('capacity','tabCapacityBtn'));
+  document.getElementById('tabAnalysisBtn').addEventListener('click', ()=> activateTab('analysis','tabAnalysisBtn'));
 
   function renderStats(){
     const visible = isLeaderLike() ? state.tasks : state.tasks;
@@ -2293,7 +2289,13 @@
       el.innerHTML = `
         ${renderOverdueWidget(pool)}
         <div class="dash-card">
-          <h3>Team performance</h3>
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+            <h3 style="margin:0;">Team performance</h3>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="ghost-btn" id="openDailyReportBtn" style="font-size:11.5px;padding:6px 12px;">⬇ Daily report</button>
+              ${isLeader() ? '<button type="button" class="ghost-btn" id="openLeaveModalBtn" style="font-size:11.5px;padding:6px 12px;">+ Log leave</button>' : ''}
+            </div>
+          </div>
           <table class="dash-table">
             <thead><tr><th>Name</th><th>Team</th><th>Assigned</th><th>Open</th><th>Completed</th><th>On-time rate</th></tr></thead>
             <tbody>${rows || '<tr><td colspan="6">No members yet</td></tr>'}</tbody>
@@ -2302,6 +2304,9 @@
         ${renderEstimatedVsActualCard(pool)}
       `;
       wireEstimatedVsActualFilters();
+      document.getElementById('openDailyReportBtn').addEventListener('click', openDailyReportModal);
+      const leaveBtn = document.getElementById('openLeaveModalBtn');
+      if(leaveBtn) leaveBtn.addEventListener('click', openLeaveModal);
     } else {
       const pool = state.dashboardTasks || state.tasks;
       const s = memberStats(session.id, pool);
@@ -2329,69 +2334,6 @@
       wireEstimatedVsActualFilters();
       document.getElementById('openDailyReportBtn').addEventListener('click', openDailyReportModal);
     }
-  }
-
-  async function loadAndRenderCapacity(){
-    const el = document.getElementById('capacityView');
-    // Only show the loading placeholder the first time — this gets called
-    // again every ~8s by the regular poll while this tab is open, and
-    // wiping the whole panel back to "Loading…" each time (even though
-    // nothing changed) was the visible flicker/glitch here. Subsequent
-    // refreshes now update the list quietly in place.
-    if(!capacityLoaded) el.innerHTML = skeletonHtml();
-    try{
-      const data = await api('GET', '/api/capacity');
-      capacityData = data.capacity || [];
-      capacityLoaded = true;
-      renderCapacityList();
-    }catch(e){
-      if(!capacityLoaded) el.innerHTML = `<div class="notif-empty">${escapeHtml(e.message)}</div>`;
-    }
-  }
-
-  function renderCapacityList(){
-    const el = document.getElementById('capacityView');
-    let rows = capacityData.slice();
-    if(capacitySortMode==='availability'){
-      rows.sort((a,b)=> a.nextAvailable < b.nextAvailable ? -1 : a.nextAvailable > b.nextAvailable ? 1 : 0);
-    } else {
-      rows.sort((a,b)=> b.capacityPct - a.capacityPct);
-    }
-    const today = todayStr();
-    const rowsHtml = rows.map(m=>{
-      const daysUntilFree = Math.max(0, Math.round((parseIsoUTC(m.nextAvailable) - parseIsoUTC(today)) / 86400000));
-      const availLabel = daysUntilFree<=0 ? 'Available now' : `Available in ${daysUntilFree} day${daysUntilFree===1?'':'s'}`;
-      return `
-        <div class="capacity-row">
-          <div class="capacity-name">${escapeHtml(m.name)}</div>
-          <div class="capacity-bar-track bar-track"><div class="bar-fill" style="width:${m.capacityPct}%;"></div></div>
-          <div class="capacity-pct-label">${m.capacityPct}%</div>
-          <div class="capacity-avail">${availLabel}</div>
-          <div style="font-family:'IBM Plex Mono',monospace;font-size:11px;color:var(--text-dim-on-ink);">${m.totalAssigned} open · ${m.occupiedDays}d scheduled</div>
-        </div>
-      `;
-    }).join('');
-    el.innerHTML = `
-      <div class="dash-card">
-        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
-          <h3 style="margin:0;">Team capacity</h3>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="ghost-btn" id="openDailyReportBtn" style="font-size:11.5px;padding:6px 12px;">⬇ Daily report</button>
-            ${isLeader() ? '<button type="button" class="ghost-btn" id="openLeaveModalBtn" style="font-size:11.5px;padding:6px 12px;">+ Log leave</button>' : ''}
-          </div>
-        </div>
-        <div class="sort-toggle" style="margin-top:14px;">
-          <button class="mini-btn ${capacitySortMode==='availability'?'primary':''}" id="sortByAvailBtn">Sort by availability</button>
-          <button class="mini-btn ${capacitySortMode==='capacity'?'primary':''}" id="sortByCapBtn">Sort by capacity %</button>
-        </div>
-        ${rowsHtml || '<div class="notif-empty">No one to show yet.</div>'}
-      </div>
-    `;
-    document.getElementById('sortByAvailBtn').addEventListener('click', ()=>{ capacitySortMode='availability'; renderCapacityList(); });
-    document.getElementById('sortByCapBtn').addEventListener('click', ()=>{ capacitySortMode='capacity'; renderCapacityList(); });
-    const leaveBtn = document.getElementById('openLeaveModalBtn');
-    if(leaveBtn) leaveBtn.addEventListener('click', openLeaveModal);
-    document.getElementById('openDailyReportBtn').addEventListener('click', openDailyReportModal);
   }
 
   // ---------- PRODUCTIVITY DASHBOARD (Power-BI-style charts) ----------
@@ -2614,7 +2556,7 @@
   }
 
   // ---------- LOG TAB (productivity) ----------
-  // Fetched lazily, only while this tab is open — same pattern as Capacity —
+  // Fetched lazily, only while this tab is open — same pattern as Log —
   // so it adds no load to the regular board polling. WorkDays is
   // owner-entered and small, so re-fetching it on each ~8s poll while
   // the tab is open is cheap; the completed-tasks log itself reuses
@@ -2915,100 +2857,232 @@
     `;
   }
 
-  // ---------- PROJECT PROGRESS TAB (its own tab — split out of Productivity) ----------
-  // Fetched lazily, only while this tab is open — same pattern as Capacity/Log.
-  let ppLoaded = false;
-  let ppTargets = [];
-  let ppViewMode = 'cards'; // 'cards' | 'table' | 'zone'
+  // ---------- DATA SYNC (owner only) ----------
+  // Project Progress and Analysis are built from Excel files that live on the
+  // owner's PC / network drive (the hosted server can't reach them). When the
+  // owner presses a Sync button, THIS browser reads the files (File System
+  // Access API — Chrome/Edge), summarises them, and uploads the summary.
+  // The Excel reader (SheetJS) is only downloaded the first time Sync is used.
+  const XLSX_URL = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+  const XLSX_SRI = 'sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw';
+  let xlsxPromise = null;
+  function loadXlsxLib(){
+    if(window.XLSX) return Promise.resolve(window.XLSX);
+    if(!xlsxPromise) xlsxPromise = new Promise((resolve, reject)=>{
+      const s = document.createElement('script');
+      s.src = XLSX_URL; s.integrity = XLSX_SRI; s.crossOrigin = 'anonymous';
+      s.onload = ()=> resolve(window.XLSX);
+      s.onerror = ()=>{ xlsxPromise = null; reject(new Error('Could not load the Excel reader (it needs access to cdnjs.cloudflare.com).')); };
+      document.head.appendChild(s);
+    });
+    return xlsxPromise;
+  }
+  // The chosen file/folder is remembered (IndexedDB) so the next Sync is one click.
+  function idbOpen(){ return new Promise((res, rej)=>{ const r = indexedDB.open('click-sync', 1); r.onupgradeneeded = ()=> r.result.createObjectStore('h'); r.onsuccess = ()=> res(r.result); r.onerror = ()=> rej(r.error); }); }
+  async function idbGet(k){ try{ const db = await idbOpen(); return await new Promise(res=>{ const q = db.transaction('h').objectStore('h').get(k); q.onsuccess = ()=> res(q.result || null); q.onerror = ()=> res(null); }); }catch(e){ return null; } }
+  async function idbSet(k, v){ try{ const db = await idbOpen(); await new Promise(res=>{ const t = db.transaction('h', 'readwrite'); t.objectStore('h').put(v, k); t.oncomplete = ()=> res(); t.onerror = ()=> res(); }); }catch(e){} }
+  async function syncPick(kind, forcePick){
+    if(!(window.showOpenFilePicker && window.showDirectoryPicker)) throw new Error('Sync needs Chrome or Edge on a computer.');
+    const key = kind === 'file' ? 'dashboardFile' : 'teamDir';
+    if(!forcePick){
+      const saved = await idbGet(key);
+      if(saved){
+        try{
+          let perm = await saved.queryPermission({mode: 'read'});
+          if(perm !== 'granted') perm = await saved.requestPermission({mode: 'read'});
+          if(perm === 'granted') return saved;
+        }catch(e){}
+      }
+    }
+    const h = kind === 'file'
+      ? (await window.showOpenFilePicker({multiple: false, types: [{description: 'Excel workbook', accept: {'application/vnd.ms-excel.sheet.macroEnabled.12': ['.xlsm'], 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx']}}]}))[0]
+      : await window.showDirectoryPicker({mode: 'read'});
+    await idbSet(key, h);
+    return h;
+  }
+  async function runSync(btn, fn){
+    if(btn.disabled) return;
+    const old = btn.textContent;
+    btn.disabled = true;
+    try{ await fn(msg=>{ btn.textContent = msg; }); }
+    catch(e){ if(!(e && e.name === 'AbortError')) alert((e && e.message) || String(e)); }
+    finally{ btn.disabled = false; btn.textContent = old; }
+  }
+  const xlNorm = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+  const xlNum = v => { const n = typeof v === 'number' ? v : parseFloat(String(v).replace(/,/g, '')); return isFinite(n) ? n : 0; };
+  // Column positions by header name (case/space-insensitive) in an Excel table's first row.
+  function xlColumns(headerRow, names){
+    const idx = {};
+    const lower = headerRow.map(h => xlNorm(h).toLowerCase());
+    names.forEach(n => { idx[n] = lower.indexOf(n); });
+    return idx;
+  }
+  // Excel date (a serial number, or text) -> 'YYYY-MM'.
+  function xlMonth(v){
+    if(typeof v === 'number' && v > 20000 && v < 80000){
+      const d = new Date(Math.round((v - 25569) * 86400000));
+      return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0');
+    }
+    if(typeof v === 'string' && v.trim()){
+      const m = /^(\d{4})-(\d{2})/.exec(v.trim());
+      if(m) return m[1] + '-' + m[2];
+      const t = Date.parse(v);
+      if(!isNaN(t)){ const d = new Date(t); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); }
+    }
+    return '';
+  }
+  const fmtHrs = h => (Math.round((h || 0) * 10) / 10).toLocaleString('en-US');
+  const fmtMonthLabel = m => { const [y, mo] = m.split('-'); return ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][+mo - 1] + ' ' + y; };
+  const fmtSyncedAt = iso => iso ? new Date(iso).toLocaleString() : '';
 
-  async function loadAndRenderProjectProgress(){
+  // Dashboard.xlsx -> one row per (Project, Package) summed from its "Database" sheet.
+  async function syncProgress(setLabel, forcePick){
+    const handle = await syncPick('file', forcePick);
+    setLabel('Reading…');
+    const file = await handle.getFile();
+    const XLSX = await loadXlsxLib();
+    const wb = XLSX.read(await file.arrayBuffer(), {type: 'array', sheets: 'Database'});
+    const ws = wb.Sheets && wb.Sheets['Database'];
+    if(!ws) throw new Error('That workbook has no "Database" sheet. Pick D:\\Production\\Dashboard.xlsx.');
+    const aoa = XLSX.utils.sheet_to_json(ws, {header: 1, raw: true, defval: ''});
+    const c = xlColumns(aoa[0] || [], ['project', 'package', 'no of drawings', 'submitted', 'approved', 'rejected', 'pending', 'remaining']);
+    if(c['project'] < 0 || c['package'] < 0 || c['no of drawings'] < 0) throw new Error('The "Database" sheet doesn\'t have the Project / Package / No of drawings columns.');
+    const by = {};
+    for(let i = 1; i < aoa.length; i++){
+      const r = aoa[i];
+      const zone = xlNorm(r[c['project']]);
+      if(!zone) continue;
+      const project = xlNorm(r[c['package']]) || '(No package)';
+      const k = zone.toLowerCase() + '|' + project.toLowerCase();
+      const o = by[k] = by[k] || {zone, project, total: 0, submitted: 0, approved: 0, rejected: 0, pending: 0, remaining: 0};
+      o.total += xlNum(r[c['no of drawings']]);
+      ['submitted', 'approved', 'rejected', 'pending', 'remaining'].forEach(f => { if(c[f] >= 0) o[f] += xlNum(r[c[f]]); });
+    }
+    const rows = Object.values(by);
+    setLabel('Uploading…');
+    const res = await api('POST', '/api/sync/progress', {rows});
+    alert('Synced ' + res.saved + ' projects from ' + file.name + '.');
+  }
+
+  // Team folder of Daily Report workbooks -> Normal Hours per (person, month, project).
+  async function syncHours(setLabel, forcePick){
+    const dir = await syncPick('dir', forcePick);
+    const XLSX = await loadXlsxLib();
+    const handles = [];
+    for await (const [name, h] of dir.entries()){
+      if(h.kind === 'file' && /\.xls[xm]$/i.test(name) && !name.startsWith('~$')) handles.push(h);
+    }
+    if(!handles.length) throw new Error('No Excel files in that folder. Pick the "Team" folder of the Daily Reports.');
+    handles.sort((a, b) => a.name.localeCompare(b.name));
+    const by = {}, skipped = [], people = new Set();
+    for(let i = 0; i < handles.length; i++){
+      const h = handles[i];
+      setLabel('Reading ' + (i + 1) + '/' + handles.length + '…');
+      try{
+        const wb = XLSX.read(await (await h.getFile()).arrayBuffer(), {type: 'array', sheets: 'Database'});
+        const ws = wb.Sheets && wb.Sheets['Database'];
+        if(!ws){ skipped.push(h.name + ' (no Database sheet)'); continue; }
+        const aoa = XLSX.utils.sheet_to_json(ws, {header: 1, raw: true, defval: ''});
+        const c = xlColumns(aoa[0] || [], ['date', 'project', 'normal hours', 'no of dwgs']);
+        if(c['date'] < 0 || c['normal hours'] < 0){ skipped.push(h.name + ' (columns not found)'); continue; }
+        const person = h.name.replace(/\.[^.]+$/, '');
+        people.add(person);
+        for(let r = 1; r < aoa.length; r++){
+          const row = aoa[r];
+          const hours = xlNum(row[c['normal hours']]);
+          if(!(hours > 0)) continue;
+          const month = xlMonth(row[c['date']]);
+          if(!month) continue;
+          const project = c['project'] >= 0 ? xlNorm(row[c['project']]) : '';
+          const k = person + '|' + month + '|' + project.toLowerCase();
+          const o = by[k] = by[k] || {person, month, project, hours: 0, dwgs: 0};
+          o.hours += hours;
+          if(c['no of dwgs'] >= 0) o.dwgs += xlNum(row[c['no of dwgs']]);
+        }
+      }catch(e){ skipped.push(h.name + ' (' + ((e && e.message) || 'unreadable') + ')'); }
+    }
+    const rows = Object.values(by);
+    if(!rows.length) throw new Error('No hours found in those files.' + (skipped.length ? '\n\nSkipped:\n' + skipped.join('\n') : ''));
+    setLabel('Uploading…');
+    const res = await api('POST', '/api/sync/hours', {rows});
+    alert('Synced ' + res.people + ' people (' + res.saved + ' summary rows).' + (skipped.length ? '\n\nSkipped:\n' + skipped.join('\n') : ''));
+  }
+
+  const syncBtnsHtml = (id, label, changeId) => `<span style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;"><button type="button" class="primary-btn" id="${id}" style="font-size:11.5px;padding:6px 12px;">${label}</button><button type="button" class="gm-link" id="${changeId}" title="Choose a different file/folder next time">change source</button></span>`;
+
+  // ---------- PROJECT PROGRESS TAB (its own tab — split out of Productivity) ----------
+  // Numbers come from D:\Production\Dashboard.xlsx (its "Database" sheet), uploaded by the
+  // owner's Sync button. Fetched lazily, only while this tab is open, and not on every poll.
+  let ppLoaded = false;
+  let ppFetchedAt = 0;
+  let ppSyncedAt = '';
+  let ppRows = [];
+  let ppViewMode = 'zone'; // 'cards' | 'table' | 'zone'
+
+  async function loadAndRenderProjectProgress(force){
     const el = document.getElementById('projectProgressView');
+    if(!force && ppLoaded && Date.now() - ppFetchedAt < 60000 && el.innerHTML) return;
     if(!ppLoaded) el.innerHTML = skeletonHtml();
     try{
-      const pt = await api('GET','/api/project-targets');
-      ppTargets = pt.targets || [];
-      ppLoaded = true;
-      renderProjectProgressView();
+      const d = await api('GET', '/api/progress');
+      const changed = !ppLoaded || d.syncedAt !== ppSyncedAt;
+      ppRows = d.rows || []; ppSyncedAt = d.syncedAt || ''; ppLoaded = true; ppFetchedAt = Date.now();
+      if(changed || force) renderProjectProgressView();
     }catch(e){
       if(!ppLoaded) el.innerHTML = `<div class="notif-empty">${escapeHtml(e.message)}</div>`;
     }
   }
 
-  function computeProjectProgress(zone, project){
-    const inAppCompleted = doneTasksPool().filter(t=>t.zone===zone && t.project===project)
-      .reduce((sum,t)=> sum + (parseInt(t.numDrawings,10)||0), 0);
-    const targetRow = ppTargets.find(t=>t.zone===zone && t.project===project);
-    const target = targetRow ? (parseInt(targetRow.targetDrawings,10)||0) : 0;
-    const starting = targetRow ? (parseInt(targetRow.startingDrawings,10)||0) : 0;
-    const completed = inAppCompleted + starting;
-    const pct = target>0 ? Math.min(100, Math.round((completed/target)*100)) : 0;
-    return {inAppCompleted, starting, completed, target, pct};
+  function ppStats(r){
+    const total = r.total || 0;
+    const subPct = total > 0 ? Math.max(0, Math.min(100, Math.round(r.submitted / total * 100))) : 0;
+    const apprPct = total > 0 ? Math.max(0, Math.min(100, Math.round(r.approved / total * 100))) : 0;
+    return {subPct, apprPct};
   }
-
-  // Flat list of every zone/project the roster currently offers, with its
-  // progress numbers attached — the three view modes below all render off
-  // this same list, so hiding untouched projects for non-owners only needs
-  // to be decided in one place.
-  function projectProgressRows(){
-    const zoneProjects = (state.taxonomy && state.taxonomy.zoneProjects) || {};
-    const rows = [];
-    Object.keys(zoneProjects).forEach(zone=>{
-      zoneProjects[zone].forEach(project=>{
-        const p = computeProjectProgress(zone, project);
-        if(!isOwner() && p.target===0 && p.completed===0) return; // hide untouched projects for non-owners
-        rows.push({zone, project, ...p});
-      });
-    });
-    return rows;
-  }
-
-  function progressTargetField(r){
-    return isOwner()
-      ? `<input type="number" min="0" class="target-input" data-zone="${escapeHtml(r.zone)}" data-project="${escapeHtml(r.project)}" value="${r.target}">`
-      : `<span>${r.target || '—'}</span>`;
-  }
-  function progressStartingField(r){
-    return isOwner()
-      ? `<input type="number" min="0" class="starting-input" data-zone="${escapeHtml(r.zone)}" data-project="${escapeHtml(r.project)}" value="${r.starting}">`
-      : `<span>${r.starting || 0}</span>`;
+  function ppBar(p){
+    return `<div class="bar-track pp-stack" style="width:100%;" title="${p.apprPct}% approved · ${p.subPct}% submitted"><div class="bar-fill pp-sub" style="width:${p.subPct}%;"></div><div class="bar-fill" style="width:${p.apprPct}%;"></div></div>`;
   }
 
   function renderProgressCards(rows){
-    const cards = rows.map(r=>`
+    const cards = rows.map(r=>{
+      const p = ppStats(r);
+      return `
       <div class="prog-card">
         <div class="prog-zone">${escapeHtml(r.zone)}</div>
         <div class="prog-name">${escapeHtml(r.project)}</div>
-        <div class="bar-track" style="width:100%;"><div class="bar-fill" style="width:${r.pct}%;"></div></div>
+        ${ppBar(p)}
         <div class="prog-stats" style="margin-top:10px;">
-          <span>${r.completed} done${r.starting>0?` (${r.inAppCompleted} in-app + ${r.starting} before tracking)`:''}</span>
-          <span>Target: ${progressTargetField(r)}</span>
-          <span>${r.pct}%</span>
+          <span>${r.submitted} of ${r.total} submitted</span>
+          <span><b>${p.subPct}%</b></span>
         </div>
         <div class="prog-stats" style="margin-top:6px;">
-          <span>Already delivered before tracking: ${progressStartingField(r)}</span>
+          <span>Approved: <b>${r.approved}</b></span>
+          <span>Pending: <b>${r.pending}</b></span>
+          <span>Remaining: <b>${r.remaining}</b></span>
         </div>
-      </div>
-    `).join('');
+        ${r.rejected ? `<div class="prog-stats" style="margin-top:6px;"><span>Rejected: <b>${r.rejected}</b></span></div>` : ''}
+      </div>`;
+    }).join('');
     return `<div class="prog-grid">${cards || '<div class="notif-empty">No projects to show yet.</div>'}</div>`;
   }
 
   function renderProgressTable(rows){
     if(!rows.length) return '<div class="notif-empty">No projects to show yet.</div>';
-    const tableRows = rows.map(r=>`
-      <tr>
-        <td>${escapeHtml(r.zone)}</td>
-        <td>${escapeHtml(r.project)}</td>
-        <td>${r.completed}${r.starting>0?` (${r.inAppCompleted} in-app + ${r.starting} before tracking)`:''}</td>
-        <td>${progressTargetField(r)}</td>
-        <td>${progressStartingField(r)}</td>
-        <td style="display:flex;align-items:center;gap:8px;"><div class="bar-track"><div class="bar-fill" style="width:${r.pct}%;"></div></div>${r.pct}%</td>
-      </tr>
-    `).join('');
+    const sum = k => rows.reduce((s, r) => s + (r[k] || 0), 0);
+    const tot = {zone: '', project: 'Total', total: sum('total'), submitted: sum('submitted'), approved: sum('approved'), rejected: sum('rejected'), pending: sum('pending'), remaining: sum('remaining')};
+    const line = (r, strong) => {
+      const p = ppStats(r);
+      return `<tr${strong ? ' style="font-weight:700;"' : ''}>
+        <td>${escapeHtml(r.zone)}</td><td>${escapeHtml(r.project)}</td>
+        <td>${r.total}</td><td>${r.submitted}</td><td>${r.approved}</td><td>${r.pending}</td><td>${r.rejected}</td><td>${r.remaining}</td>
+        <td style="display:flex;align-items:center;gap:8px;"><div style="width:90px;">${ppBar(p)}</div>${p.subPct}%</td>
+      </tr>`;
+    };
     return `
       <div style="overflow-x:auto;">
         <table class="dash-table">
-          <thead><tr><th>Zone</th><th>Project</th><th>Done</th><th>Target</th><th>Before tracking</th><th>Progress</th></tr></thead>
-          <tbody>${tableRows}</tbody>
+          <thead><tr><th>Zone</th><th>Project</th><th>Drawings</th><th>Submitted</th><th>Approved</th><th>Pending</th><th>Rejected</th><th>Remaining</th><th>Progress</th></tr></thead>
+          <tbody>${rows.map(r => line(r)).join('')}${line(tot, true)}</tbody>
         </table>
       </div>
     `;
@@ -3017,31 +3091,39 @@
   function renderProgressByZone(rows){
     if(!rows.length) return '<div class="notif-empty">No projects to show yet.</div>';
     const zones = Array.from(new Set(rows.map(r=>r.zone)));
-    return zones.map(zone=>`
+    return zones.map(zone=>{
+      const zr = rows.filter(r=>r.zone===zone);
+      const total = zr.reduce((s, r) => s + r.total, 0), sub = zr.reduce((s, r) => s + r.submitted, 0), appr = zr.reduce((s, r) => s + r.approved, 0);
+      return `
       <div style="margin-bottom:18px;">
-        <h4 style="margin:0 0 10px;font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:.5px;text-transform:uppercase;color:var(--text-dim-on-ink);">${escapeHtml(zone)}</h4>
-        ${renderProgressCards(rows.filter(r=>r.zone===zone))}
-      </div>
-    `).join('');
+        <h4 style="margin:0 0 10px;font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:.5px;text-transform:uppercase;color:var(--text-dim-on-ink);">${escapeHtml(zone)} — ${sub} of ${total} submitted · ${appr} approved</h4>
+        ${renderProgressCards(zr)}
+      </div>`;
+    }).join('');
   }
 
   function renderProjectProgressView(){
     const el = document.getElementById('projectProgressView');
-    const rows = projectProgressRows();
-    const body = ppViewMode==='table' ? renderProgressTable(rows)
-      : ppViewMode==='zone' ? renderProgressByZone(rows)
-      : renderProgressCards(rows);
+    const rows = ppRows.slice();
+    const body = !rows.length
+      ? `<div class="notif-empty">${isOwner() ? 'No data yet — press “Sync from Dashboard” and choose D:\\Production\\Dashboard.xlsx.' : 'Project progress hasn\'t been synced yet.'}</div>`
+      : ppViewMode==='table' ? renderProgressTable(rows)
+      : ppViewMode==='cards' ? renderProgressCards(rows)
+      : renderProgressByZone(rows);
     el.innerHTML = `
       <div class="dash-card">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
           <h3 style="margin:0;">Project Progress</h3>
-          <div class="gantt-toggle-group">
-            <button class="gantt-toggle-btn ${ppViewMode==='cards'?'active':''}" id="ppModeCardsBtn">Cards</button>
-            <button class="gantt-toggle-btn ${ppViewMode==='table'?'active':''}" id="ppModeTableBtn">Table</button>
-            <button class="gantt-toggle-btn ${ppViewMode==='zone'?'active':''}" id="ppModeZoneBtn">By zone</button>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            ${isOwner() ? syncBtnsHtml('ppSyncBtn', '⟳ Sync from Dashboard', 'ppChangeSrcBtn') : ''}
+            <div class="gantt-toggle-group">
+              <button class="gantt-toggle-btn ${ppViewMode==='cards'?'active':''}" id="ppModeCardsBtn">Cards</button>
+              <button class="gantt-toggle-btn ${ppViewMode==='table'?'active':''}" id="ppModeTableBtn">Table</button>
+              <button class="gantt-toggle-btn ${ppViewMode==='zone'?'active':''}" id="ppModeZoneBtn">By zone</button>
+            </div>
           </div>
         </div>
-        <div style="font-size:11px;color:var(--text-dim-on-ink);margin:10px 0 14px;">For projects that were already underway before this app, set "Already delivered before tracking" once so the % reflects reality — it's added on top of whatever gets completed in-app.</div>
+        <div style="font-size:11px;color:var(--text-dim-on-ink);margin:10px 0 14px;">From the Production Dashboard workbook (its Database sheet)${ppSyncedAt ? ' · last synced ' + escapeHtml(fmtSyncedAt(ppSyncedAt)) : ''}. The bar shows <b>submitted</b> drawings out of the total number of drawings; the darker part is <b>approved</b>.</div>
         ${body}
       </div>
     `;
@@ -3052,26 +3134,161 @@
     document.getElementById('ppModeCardsBtn').addEventListener('click', ()=>{ ppViewMode='cards'; renderProjectProgressView(); });
     document.getElementById('ppModeTableBtn').addEventListener('click', ()=>{ ppViewMode='table'; renderProjectProgressView(); });
     document.getElementById('ppModeZoneBtn').addEventListener('click', ()=>{ ppViewMode='zone'; renderProjectProgressView(); });
+    const sync = document.getElementById('ppSyncBtn'), change = document.getElementById('ppChangeSrcBtn');
+    const go = force => runSync(sync, async setLabel => { await syncProgress(setLabel, force); await loadAndRenderProjectProgress(true); });
+    if(sync) sync.addEventListener('click', ()=> go(false));
+    if(change) change.addEventListener('click', ()=> go(true));
+  }
 
-    async function saveProjectTarget(zoneVal, projectVal){
-      const targetInp = document.querySelector(`.target-input[data-zone="${CSS.escape(zoneVal)}"][data-project="${CSS.escape(projectVal)}"]`);
-      const startingInp = document.querySelector(`.starting-input[data-zone="${CSS.escape(zoneVal)}"][data-project="${CSS.escape(projectVal)}"]`);
-      const targetDrawings = targetInp ? (parseInt(targetInp.value,10)||0) : 0;
-      const startingDrawings = startingInp ? (parseInt(startingInp.value,10)||0) : 0;
-      try{
-        await api('POST','/api/project-targets',{zone: zoneVal, project: projectVal, targetDrawings, startingDrawings});
-        const existing = ppTargets.find(t=>t.zone===zoneVal && t.project===projectVal);
-        if(existing){ existing.targetDrawings = targetDrawings; existing.startingDrawings = startingDrawings; }
-        else ppTargets.push({zone: zoneVal, project: projectVal, targetDrawings, startingDrawings});
-        renderProjectProgressView();
-      }catch(e){ alert(e.message); }
-    }
-    document.querySelectorAll('.target-input').forEach(inp=>{
-      inp.addEventListener('change', ()=> saveProjectTarget(inp.dataset.zone, inp.dataset.project));
+  // ---------- ANALYSIS TAB: hours per project, from the team's Daily Report workbooks ----------
+  // Owner's Sync reads every workbook in the Team folder and uploads Normal Hours
+  // summed per (person, month, project). Visible to owner / viewers / leaders / seniors.
+  let anLoaded = false, anLoading = false, anFetchedAt = 0;
+  let anData = {rows: [], syncedAt: ''};
+  let anFilters = {from: '', to: '', person: ''};
+  let anMode = 'project'; // 'project' | 'month'
+  let anOpen = new Set();  // expanded projects in the "By project" view
+  const anInputStyle = 'padding:6px 8px;border-radius:3px;border:1px solid var(--line-on-ink);background:var(--ink);color:var(--text-on-ink);font-size:12px;';
+
+  function clearAnalysis(){
+    anLoaded = false; anLoading = false; anFetchedAt = 0; anData = {rows: [], syncedAt: ''};
+    anFilters = {from: '', to: '', person: ''}; anMode = 'project'; anOpen = new Set();
+    ppLoaded = false; ppFetchedAt = 0; ppSyncedAt = ''; ppRows = [];
+    const a = document.getElementById('analysisView'); if(a) a.innerHTML = '';
+    const p = document.getElementById('projectProgressView'); if(p) p.innerHTML = '';
+  }
+
+  async function renderAnalysisTab(force){
+    const el = document.getElementById('analysisView');
+    if(anLoading) return;
+    if(!force && anLoaded && Date.now() - anFetchedAt < 60000 && el.innerHTML) return;
+    anLoading = true;
+    if(!anLoaded) el.innerHTML = skeletonHtml();
+    try{
+      const d = await api('GET', '/api/hours');
+      const changed = !anLoaded || d.syncedAt !== anData.syncedAt;
+      anData = {rows: d.rows || [], syncedAt: d.syncedAt || ''}; anLoaded = true; anFetchedAt = Date.now();
+      if(changed || force) drawAnalysis();
+    }catch(e){
+      if(!anLoaded) el.innerHTML = `<div class="notif-empty">${escapeHtml(e.message)}</div>`;
+    }finally{ anLoading = false; }
+  }
+
+  function anFiltered(){
+    const f = anFilters;
+    return anData.rows.filter(r => (!f.from || r.month >= f.from) && (!f.to || r.month <= f.to) && (!f.person || r.person === f.person));
+  }
+
+  function anProjectTable(rows){
+    const by = {};
+    rows.forEach(r=>{
+      const p = by[r.project] = by[r.project] || {project: r.project, hours: 0, dwgs: 0, people: {}};
+      p.hours += r.hours; p.dwgs += r.dwgs; p.people[r.person] = (p.people[r.person] || 0) + r.hours;
     });
-    document.querySelectorAll('.starting-input').forEach(inp=>{
-      inp.addEventListener('change', ()=> saveProjectTarget(inp.dataset.zone, inp.dataset.project));
+    const list = Object.values(by).sort((a, b) => b.hours - a.hours);
+    const total = list.reduce((s, p) => s + p.hours, 0);
+    const max = list.length ? list[0].hours : 0;
+    const body = list.map(p=>{
+      const open = anOpen.has(p.project);
+      const ppl = Object.keys(p.people).sort((a, b) => p.people[b] - p.people[a]);
+      const head = `<tr class="an-row" data-an-proj="${escAttr(p.project)}" style="cursor:pointer;">
+        <td>${open ? '▾' : '▸'} <b>${escapeHtml(p.project)}</b></td>
+        <td><b>${fmtHrs(p.hours)}</b></td>
+        <td>${total > 0 ? Math.round(p.hours / total * 100) : 0}%</td>
+        <td style="width:26%;"><div class="bar-track" style="width:100%;"><div class="bar-fill" style="width:${max > 0 ? Math.round(p.hours / max * 100) : 0}%;"></div></div></td>
+        <td>${fmtHrs(p.hours / 8)}</td><td>${ppl.length}</td><td>${p.dwgs ? fmtHrs(p.dwgs) : '—'}</td></tr>`;
+      const sub = open ? ppl.map(n=>`<tr style="background:var(--ink);"><td style="padding-left:28px;color:var(--text-dim-on-ink);">${escapeHtml(n)}</td><td>${fmtHrs(p.people[n])}</td><td>${p.hours > 0 ? Math.round(p.people[n] / p.hours * 100) : 0}%</td><td></td><td>${fmtHrs(p.people[n] / 8)}</td><td></td><td></td></tr>`).join('') : '';
+      return head + sub;
+    }).join('');
+    return {
+      list, total,
+      html: list.length ? `<div style="overflow-x:auto;"><table class="dash-table"><thead><tr><th>Project</th><th>Hours</th><th>% of total</th><th></th><th>Days (8h)</th><th>People</th><th>Drawings</th></tr></thead><tbody>${body}
+        <tr style="font-weight:700;"><td>Total</td><td>${fmtHrs(total)}</td><td></td><td></td><td>${fmtHrs(total / 8)}</td><td></td><td></td></tr></tbody></table></div>
+        <div class="dr-hint" style="margin-top:8px;">Click a project to see how the hours split between people. Hours are the “Normal Hours” column of each engineer's Daily Report; a day is counted as 8 hours.</div>`
+        : '<div class="notif-empty">No hours match these filters.</div>'
+    };
+  }
+
+  function anMonthTable(rows){
+    const months = Array.from(new Set(rows.map(r => r.month))).sort();
+    const by = {};
+    rows.forEach(r=>{ const p = by[r.project] = by[r.project] || {project: r.project, total: 0, m: {}}; p.total += r.hours; p.m[r.month] = (p.m[r.month] || 0) + r.hours; });
+    const list = Object.values(by).sort((a, b) => b.total - a.total);
+    const colTot = {}; months.forEach(m => { colTot[m] = list.reduce((s, p) => s + (p.m[m] || 0), 0); });
+    const grand = list.reduce((s, p) => s + p.total, 0);
+    return {
+      months, list, colTot, grand,
+      html: list.length ? `<div style="overflow-x:auto;"><table class="dash-table"><thead><tr><th>Project</th>${months.map(m=>`<th>${fmtMonthLabel(m)}</th>`).join('')}<th>Total</th></tr></thead><tbody>${
+        list.map(p=>`<tr><td><b>${escapeHtml(p.project)}</b></td>${months.map(m=>`<td>${p.m[m] ? fmtHrs(p.m[m]) : '<span class="gm-note">–</span>'}</td>`).join('')}<td><b>${fmtHrs(p.total)}</b></td></tr>`).join('')
+      }<tr style="font-weight:700;"><td>Total</td>${months.map(m=>`<td>${fmtHrs(colTot[m])}</td>`).join('')}<td>${fmtHrs(grand)}</td></tr></tbody></table></div>`
+        : '<div class="notif-empty">No hours match these filters.</div>'
+    };
+  }
+
+  function drawAnalysis(){
+    const el = document.getElementById('analysisView');
+    const all = anData.rows;
+    const months = Array.from(new Set(all.map(r => r.month))).sort();
+    const people = Array.from(new Set(all.map(r => r.person))).sort((a, b) => a.localeCompare(b));
+    const rows = anFiltered();
+    const view = anMode === 'month' ? anMonthTable(rows) : anProjectTable(rows);
+    const totalHrs = rows.reduce((s, r) => s + r.hours, 0);
+    const nPeople = new Set(rows.map(r => r.person)).size, nProjects = new Set(rows.map(r => r.project)).size;
+    const body = !all.length
+      ? `<div class="notif-empty">${isOwner() ? 'No data yet — press “Sync from Daily Reports” and choose the Team folder (T:\\Eng.Tarek-work status\\Daily Reports\\Architectural\\Team).' : 'The hours haven\'t been synced yet.'}</div>`
+      : `<div class="gm-chips" style="margin:0 0 12px;"><span class="dr-chip"><b>${fmtHrs(totalHrs)}</b> hours</span><span class="dr-chip"><b>${nProjects}</b> project${nProjects===1?'':'s'}</span><span class="dr-chip"><b>${nPeople}</b> ${nPeople===1?'person':'people'}</span></div>${view.html}`;
+    el.innerHTML = `
+      <div class="dash-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+          <h3 style="margin:0;">Analysis — hours per project</h3>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            ${isOwner() ? syncBtnsHtml('anSyncBtn', '⟳ Sync from Daily Reports', 'anChangeSrcBtn') : ''}
+            <div class="gantt-toggle-group">
+              <button class="gantt-toggle-btn ${anMode==='project'?'active':''}" id="anModeProjectBtn">By project</button>
+              <button class="gantt-toggle-btn ${anMode==='month'?'active':''}" id="anModeMonthBtn">By month</button>
+            </div>
+            ${all.length ? '<button type="button" class="ghost-btn" id="anCopyBtn" style="font-size:11.5px;padding:6px 12px;">Copy table</button>' : ''}
+          </div>
+        </div>
+        <div style="font-size:11px;color:var(--text-dim-on-ink);margin:10px 0 12px;">Read from every engineer's Daily Report workbook${anData.syncedAt ? ' · last synced ' + escapeHtml(fmtSyncedAt(anData.syncedAt)) : ''}.</div>
+        ${all.length ? `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px;">
+          <label style="font-size:11.5px;color:var(--text-dim-on-ink);">From <select id="anFrom" style="${anInputStyle}"><option value="">Start</option>${months.map(m=>`<option value="${m}" ${anFilters.from===m?'selected':''}>${fmtMonthLabel(m)}</option>`).join('')}</select></label>
+          <label style="font-size:11.5px;color:var(--text-dim-on-ink);">To <select id="anTo" style="${anInputStyle}"><option value="">End</option>${months.map(m=>`<option value="${m}" ${anFilters.to===m?'selected':''}>${fmtMonthLabel(m)}</option>`).join('')}</select></label>
+          <label style="font-size:11.5px;color:var(--text-dim-on-ink);">Person <select id="anPerson" style="${anInputStyle}"><option value="">Everyone</option>${people.map(n=>`<option value="${escAttr(n)}" ${anFilters.person===n?'selected':''}>${escapeHtml(n)}</option>`).join('')}</select></label>
+          ${(anFilters.from || anFilters.to || anFilters.person) ? '<button type="button" class="gm-link" id="anClearBtn">clear filters</button>' : ''}
+        </div>` : ''}
+        ${body}
+      </div>`;
+    wireAnalysis(view);
+  }
+
+  function wireAnalysis(view){
+    const rerender = ()=>{ const y = window.scrollY; drawAnalysis(); window.scrollTo(0, y); };
+    const $ = id => document.getElementById(id);
+    $('anModeProjectBtn').addEventListener('click', ()=>{ anMode = 'project'; rerender(); });
+    $('anModeMonthBtn').addEventListener('click', ()=>{ anMode = 'month'; rerender(); });
+    [['anFrom', 'from'], ['anTo', 'to'], ['anPerson', 'person']].forEach(([id, k])=>{
+      const s = $(id); if(s) s.addEventListener('change', ()=>{ anFilters[k] = s.value; rerender(); });
     });
+    const clr = $('anClearBtn'); if(clr) clr.addEventListener('click', ()=>{ anFilters = {from: '', to: '', person: ''}; rerender(); });
+    document.querySelectorAll('#analysisView .an-row').forEach(tr=> tr.addEventListener('click', ()=>{
+      const p = tr.dataset.anProj;
+      if(anOpen.has(p)) anOpen.delete(p); else anOpen.add(p);
+      rerender();
+    }));
+    const copy = $('anCopyBtn');
+    if(copy) copy.addEventListener('click', ()=>{
+      let lines;
+      if(anMode === 'month') lines = [['Project'].concat(view.months.map(fmtMonthLabel), ['Total']).join('\t')].concat(view.list.map(p => [p.project].concat(view.months.map(m => p.m[m] ? Math.round(p.m[m] * 100) / 100 : ''), [Math.round(p.total * 100) / 100]).join('\t')));
+      else lines = [['Project', 'Hours', 'Days (8h)', 'People', 'Drawings'].join('\t')].concat(view.list.map(p => [p.project, Math.round(p.hours * 100) / 100, Math.round(p.hours / 8 * 100) / 100, Object.keys(p.people).length, p.dwgs || ''].join('\t')));
+      const done = ()=>{ const t = copy.textContent; copy.textContent = 'Copied ✓'; setTimeout(()=>{ copy.textContent = t; }, 1500); };
+      if(navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(lines.join('\n')).then(done, ()=> alert('Couldn\'t copy.'));
+      else alert('Copying isn\'t available in this browser.');
+    });
+    const sync = $('anSyncBtn'), change = $('anChangeSrcBtn');
+    const go = force => runSync(sync, async setLabel => { await syncHours(setLabel, force); await renderAnalysisTab(true); });
+    if(sync) sync.addEventListener('click', ()=> go(false));
+    if(change) change.addEventListener('click', ()=> go(true));
   }
 
   function wireLogInteractions(){
@@ -5052,9 +5269,7 @@
       if(type==='sick' && saved.shiftedDays>0){
         alert(`Logged. Their open tasks were pushed back ${saved.shiftedDays} working day${saved.shiftedDays===1?'':'s'}.`);
       }
-      capacityLoaded = false;
       await refreshState();
-      loadAndRenderCapacity();
     }catch(e){ alert(e.message); }
     finally{ btn.disabled = false; }
   });

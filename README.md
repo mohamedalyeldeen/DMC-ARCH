@@ -547,3 +547,20 @@ Member with `isViewer` set, so the Viewer tab logs in through the exact
 same endpoint as Team member — it's a separate tab purely so the two
 viewer accounts have an obvious, unambiguous place to sign in instead of
 being lumped under "Team member."
+
+## Capacity removed; Project Progress and Analysis now come from Excel
+
+- The **Capacity** tab (and `/api/capacity`) is gone. **Log leave** and
+  **Daily report** moved to the *Team performance* card of the Tasks Dashboard.
+- **Project Progress** no longer uses in-app targets. It shows the
+  `Database` sheet of `D:\Production\Dashboard.xlsx` (drawings, submitted,
+  approved, pending, rejected, remaining per Project/Package).
+- New **Analysis** tab (owner, viewers, team leaders, seniors): Normal Hours
+  per project / month / person, from every Daily Report workbook in
+  `T:\Eng.Tarek-work status\Daily Reports\Architectural\Team`.
+- The hosted site can't read `D:\` / `T:\`, so the **owner** presses
+  **Sync** on each tab: the browser (Chrome/Edge) reads the files, summarises
+  them and uploads the summary to the `ProgressSync` / `HoursSync` tabs of the
+  Google Sheet (created automatically; each sync replaces the whole tab).
+  The chosen file/folder is remembered, so later syncs are one click.
+  The Excel reader (SheetJS) is only downloaded when Sync is used.
