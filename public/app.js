@@ -3016,7 +3016,8 @@
           if(!(hours > 0) && !(nDw > 0)) continue;
           const month = xlMonth(row[c['date']]);
           if(!month) continue;
-          const project = c['project'] >= 0 ? xlNorm(row[c['project']]) : '';
+          // Hours with no project (leave, absence, permission…) are charged to Engineering Building.
+          const project = (c['project'] >= 0 ? xlNorm(row[c['project']]) : '') || 'Engineering Building';
           const type = c['type'] >= 0 ? xlNorm(row[c['type']]) : '';
           const rev = c['rev no.'] >= 0 ? xlNorm(row[c['rev no.']]) : '';
           const k = [person, month, project, type, rev].join('|').toLowerCase();
