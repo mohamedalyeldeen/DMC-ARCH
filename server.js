@@ -616,10 +616,10 @@ app.post('/api/sync/eval', requireAuth, requireOwner, async (req, res) => {
         const project = syncText(r && r.project, 120) || '(No project)', doc = syncText(r && r.doc, 40) || '(No type)', rev = syncText(r && r.rev, 40) || '(No rev)';
         if (!person || !isMonth(month)) return;
         const k = [person, month, role, project, doc, rev].join('|').toLowerCase();
-        const o = byKey[k] = byKey[k] || { person, month, role, project, doc, rev, sheets: 0, score: 0, count: 0, syncedAt };
-        o.sheets += syncNum(r.sheets, 0, 1e6); o.score += syncNum(r.score, -1e6, 1e6); o.count += syncNum(r.count, 0, 1e6);
+        const o = byKey[k] = byKey[k] || { person, month, role, project, doc, rev, sheets: 0, score: 0, count: 0, syncedAt, wdwgs: 0 };
+        o.sheets += syncNum(r.sheets, 0, 1e6); o.score += syncNum(r.score, -1e6, 1e6); o.count += syncNum(r.count, 0, 1e6); o.wdwgs += syncNum(r.wdwgs, 0, 1e6);
       });
-      rows = Object.values(byKey).map(o => Object.assign(o, { sheets: Math.round(o.sheets * 100) / 100, score: Math.round(o.score * 100) / 100 }));
+      rows = Object.values(byKey).map(o => Object.assign(o, { sheets: Math.round(o.sheets * 100) / 100, score: Math.round(o.score * 100) / 100, wdwgs: Math.round(o.wdwgs * 100) / 100 }));
     } else if (kind === 'att') {
       const byKey = {};
       raw.forEach(r => {

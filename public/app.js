@@ -3559,6 +3559,16 @@
   const EV_MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
   const evMonthKey = (year, idx) => year + '-' + String(idx + 1).padStart(2, '0');
 
+  // Weighted drawings, the same rule as DME's monthly "Submitted" column (and Analysis): REV.0 only;
+  // SD in BIM format x2.5, SD in CAD x1; RFP / QS x1; Clean Copy x0.5; every other type 0.
+  function evWeighted(doc, format, rev, n){
+    if(!(n > 0) || !/^rev\.? ?0$/i.test(rev)) return 0;
+    const t = String(doc).toLowerCase().replace(/[^a-z]/g, '');
+    if(t === 'sd') return n * (/bim/i.test(format) ? 2.5 : 1);
+    if(t === 'rfp' || t === 'qs') return n;
+    if(t === 'cleancopy') return n * 0.5;
+    return 0;
+  }
   // DME.xlsx "Production" sheet -> one row per (person, month, role, project, doc, rev). A row counts for
   // "Drawn by"; if it was also "Checked by" someone with a Rev. Score, that someone gets a 'checked' row.
   function readEvalProd(wbData, XLSX, year, unmatched){
@@ -3566,7 +3576,7 @@
     const ws = wb.Sheets && wb.Sheets['Production'];
     if(!ws) throw new Error('That workbook has no "Production" sheet. Pick D:\\Production\\DME.xlsx.');
     const aoa = XLSX.utils.sheet_to_json(ws, {header: 1, raw: true, defval: ''});
-    const c = xlColumns(aoa[0] || [], ['date', 'year', 'month', 'project', 'doc.', 'revision', 'no. of sheets', 'score', 'drawn by', 'checked by', 'rev. score']);
+    const c = xlColumns(aoa[0] || [], ['date', 'year', 'month', 'project', 'doc.', 'revision', 'format', 'no. of sheets', 'score', 'drawn by', 'checked by', 'rev. score']);
     if(c['drawn by'] < 0 || c['no. of sheets'] < 0 || c['score'] < 0) throw new Error('The "Production" sheet doesn\'t have the Drawn by / No. of sheets / Score columns.');
     const out = [];
     for(let i = 1; i < aoa.length; i++){
@@ -3580,7 +3590,8 @@
       if(!person) continue;
       const project = c['project'] >= 0 ? xlNorm(r[c['project']]) : '', doc = c['doc.'] >= 0 ? xlNorm(r[c['doc.']]) : '', rev = c['revision'] >= 0 ? xlNorm(r[c['revision']]) : '';
       const sheets = xlNum(r[c['no. of sheets']]);
-      out.push({person, month, role: 'drew', project, doc, rev, sheets, score: xlNum(r[c['score']]), count: 1});
+      const fmt = c['format'] >= 0 ? xlNorm(r[c['format']]) : '';
+      out.push({person, month, role: 'drew', project, doc, rev, sheets, score: xlNum(r[c['score']]), count: 1, wdwgs: evWeighted(doc, fmt, rev, sheets)});
       const checker = c['checked by'] >= 0 ? evCanon(r[c['checked by']], unmatched) : '';
       const rs = c['rev. score'] >= 0 ? xlNum(r[c['rev. score']]) : 0;
       if(checker && rs > 0) out.push({person: checker, month, role: 'checked', project, doc, rev, sheets, score: rs, count: 1});
@@ -3715,7 +3726,7 @@
   function evCompute(){
     const inRange = m => (!evFrom || m >= evFrom) && (!evTo || m <= evTo);
     const people = {};
-    const slot = n => people[n] = people[n] || {name: n, att: {}, prod: {}, score: 0, sheets: 0, reviews: 0, reviewScore: 0, rev: 0, docs: {}, projects: {}, att_t: {reqDays: 0, reqHours: 0, actDays: 0, actHours: 0, overtime: 0, dayoff: 0, medical: 0}, notes: []};
+    const slot = n => people[n] = people[n] || {name: n, att: {}, prod: {}, score: 0, sheets: 0, reviews: 0, reviewScore: 0, rev: 0, wdw: 0, docs: {}, projects: {}, att_t: {reqDays: 0, reqHours: 0, actDays: 0, actHours: 0, overtime: 0, dayoff: 0, medical: 0}, notes: []};
     const monthSet = new Set();
     evData.att.forEach(r => {
       monthSet.add(r.month);
@@ -3727,9 +3738,10 @@
       monthSet.add(r.month);
       if(!inRange(r.month)) return;
       const p = slot(r.person);
-      const m = p.prod[r.month] = p.prod[r.month] || {score: 0, sheets: 0, reviews: 0, rev: 0, docs: {}};
+      const m = p.prod[r.month] = p.prod[r.month] || {score: 0, sheets: 0, reviews: 0, rev: 0, wdw: 0, docs: {}};
       if(r.role === 'checked'){ m.reviews += r.count; p.reviews += r.count; p.reviewScore += r.score; return; }
       m.score += r.score; m.sheets += r.sheets; p.score += r.score; p.sheets += r.sheets;
+      m.wdw += r.wdwgs || 0; p.wdw += r.wdwgs || 0;
       const dk = evDocKey(r.doc);
       m.docs[dk] = (m.docs[dk] || 0) + r.sheets; p.docs[dk] = (p.docs[dk] || 0) + r.sheets;
       if(!evIsRev0(r.rev)){ m.rev += r.sheets; p.rev += r.sheets; }
@@ -3746,6 +3758,17 @@
     return {people, months: Array.from(monthSet).sort(), teamAvg, inRange};
   }
 
+  // Productivity rate = weighted drawings per day worked (DME's "Rate", target 1.8 / day), using the attendance
+  // workbook's Actual days. Only months that have both attendance days and drawings count, so a month still
+  // in progress (drawings but no attendance yet) doesn't pull the rate down.
+  const EV_TARGET_RATE = 1.8;
+  function evRate(p, months){
+    let w = 0, d = 0;
+    (months || Object.keys(p.prod)).forEach(m => { const days = p.att[m] && p.att[m].actDays; if(days > 0 && p.prod[m]){ w += p.prod[m].wdw; d += days; } });
+    return d > 0 ? w / d : null;
+  }
+  const evRework = (rev, sheets) => sheets > 0 ? Math.round(rev / sheets * 100) : null;
+  const evRateCell = v => v == null ? '–' : '<b>' + (Math.round(v * 100) / 100) + '</b>';
   function evBar(pct){
     return pct == null ? '' : `<div class="bar-track" style="width:100%;"><div class="bar-fill" style="width:${Math.max(0, Math.min(100, pct))}%;"></div></div>`;
   }
@@ -3760,11 +3783,11 @@
         <td>${pct == null ? '<span class="gm-note">–</span>' : '<b>' + pct + '%</b> <span class="gm-note">' + fmtHrs(a.actHours) + ' / ' + fmtHrs(a.reqHours) + ' h</span>'}</td>
         <td>${pct == null ? '–' : evSigned(a.overtime)}</td><td>${pct == null ? '–' : a.dayoff}</td><td>${pct == null ? '–' : a.medical}</td>
         <td><b>${p.score ? fmtHrs(p.score) : '–'}</b></td><td style="width:12%;">${evBar(maxScore > 0 ? Math.round(p.score / maxScore * 100) : null)}</td>
-        <td>${p.sheets ? fmtHrs(p.sheets) : '–'}</td><td>${p.reviews || '–'}</td>
+        <td>${p.sheets ? fmtHrs(p.sheets) : '–'}</td><td>${evRateCell(evRate(p))}</td><td>${evRework(p.rev, p.sheets) == null ? '–' : evRework(p.rev, p.sheets) + '%'}</td><td>${p.reviews || '–'}</td>
         <td>${p.notes.length ? '<b>' + p.notes.length + '</b>' : '–'}</td></tr>`;
     }).join('');
-    return list.length ? `<div style="overflow-x:auto;"><table class="dash-table"><thead><tr><th>Person</th><th>Attendance</th><th>Overtime h</th><th>Day off</th><th>Medical</th><th>Score</th><th></th><th>Sheets</th><th>Reviews</th><th>Notes</th></tr></thead><tbody>${body}</tbody></table></div>
-      <div class="dr-hint" style="margin-top:8px;">Click a person to see their month-by-month attendance and productivity, the projects they worked on, and the notes written about them. <b>Attendance</b> = actual ÷ required hours. <b>Overtime</b> is actual minus required hours (negative = short). <b>Score</b> and <b>Sheets</b> are what they drew (DME "Production": sheets × factor × difficulty); <b>Reviews</b> = sheets they checked that earned a review score.</div>`
+    return list.length ? `<div style="overflow-x:auto;"><table class="dash-table"><thead><tr><th>Person</th><th>Attendance</th><th>Overtime h</th><th>Day off</th><th>Medical</th><th>Score</th><th></th><th>Sheets</th><th>Prod. rate / day</th><th>Rework</th><th>Reviews</th><th>Notes</th></tr></thead><tbody>${body}</tbody></table></div>
+      <div class="dr-hint" style="margin-top:8px;">Click a person to see their month-by-month attendance and productivity, the projects they worked on, and the notes written about them. <b>Attendance</b> = actual ÷ required hours. <b>Overtime</b> is actual minus required hours (negative = short). <b>Score</b> and <b>Sheets</b> are what they drew (DME "Production": sheets × factor × difficulty); <b>Reviews</b> = sheets they checked that earned a review score. <b>Prod. rate / day</b> = weighted drawings (REV.0 only: SD BIM ×2.5, SD CAD ×1, RFP / QS ×1, Clean Copy ×0.5) ÷ days attended, like DME's "Rate" (target ${EV_TARGET_RATE}). <b>Rework</b> = sheets drawn on Rev.1 or later ÷ all sheets drawn.</div>`
       : '<div class="notif-empty">Nobody matches these filters.</div>';
   }
 
@@ -3779,6 +3802,8 @@
       `<span class="dr-chip"><b>${p.score ? fmtHrs(p.score) : '—'}</b> score</span>`,
       `<span class="dr-chip"><b>${avgScore == null ? '—' : fmtHrs(avgScore)}</b> avg / month${teamAvg == null ? '' : ' (team ' + fmtHrs(teamAvg) + ')'}</span>`,
       `<span class="dr-chip"><b>${p.sheets ? fmtHrs(p.sheets) : '—'}</b> sheets</span>`,
+      `<span class="dr-chip"><b>${evRate(p, months) == null ? '—' : Math.round(evRate(p, months) * 100) / 100}</b> productivity rate / day (target ${EV_TARGET_RATE})</span>`,
+      `<span class="dr-chip"><b>${evRework(p.rev, p.sheets) == null ? '—' : evRework(p.rev, p.sheets) + '%'}</b> rework</span>`,
       p.reviews ? `<span class="dr-chip"><b>${p.reviews}</b> reviews done</span>` : '',
       `<span class="dr-chip"><b>${p.notes.length}</b> note${p.notes.length === 1 ? '' : 's'}</span>`
     ].join('');
@@ -3790,12 +3815,12 @@
     const usedDocs = DOCS.filter(([k]) => p.docs[k]);
     const prodRows = months.filter(m => p.prod[m]).map(m => {
       const r = p.prod[m];
-      return `<tr><td><b>${fmtMonthLabel(m)}</b></td><td><b>${r.score ? fmtHrs(r.score) : '–'}</b></td><td>${ev.teamAvg[m] ? fmtHrs(ev.teamAvg[m]) : '–'}</td><td>${r.sheets ? fmtHrs(r.sheets) : '–'}</td>${usedDocs.map(([k]) => `<td>${r.docs[k] ? fmtHrs(r.docs[k]) : '–'}</td>`).join('')}<td>${r.rev ? fmtHrs(r.rev) : '–'}</td><td>${r.reviews || '–'}</td></tr>`;
+      return `<tr><td><b>${fmtMonthLabel(m)}</b></td><td><b>${r.score ? fmtHrs(r.score) : '–'}</b></td><td>${ev.teamAvg[m] ? fmtHrs(ev.teamAvg[m]) : '–'}</td><td>${r.sheets ? fmtHrs(r.sheets) : '–'}</td>${usedDocs.map(([k]) => `<td>${r.docs[k] ? fmtHrs(r.docs[k]) : '–'}</td>`).join('')}<td>${r.rev ? fmtHrs(r.rev) : '–'}</td><td>${r.reviews || '–'}</td><td>${r.wdw ? fmtHrs(r.wdw) : '–'}</td><td>${evRateCell(evRate(p, [m]))}</td><td>${evRework(r.rev, r.sheets) == null ? '–' : evRework(r.rev, r.sheets) + '%'}</td></tr>`;
     }).join('');
     // Total rows. Team avg total = the team's monthly averages added up over the same months, so it is comparable to the person's total score.
     const prodMonths = months.filter(m => p.prod[m]);
     const attTotalRow = attRows ? `<tr style="font-weight:700;"><td>Total</td><td>${fmtHrs(a.reqDays)}</td><td>${fmtHrs(a.actDays)}</td><td>${fmtHrs(a.reqHours)}</td><td>${fmtHrs(a.actHours)}</td><td>${pct == null ? '–' : pct + '%'}</td><td>${evSigned(a.overtime)}</td><td>${fmtHrs(a.dayoff)}</td><td>${fmtHrs(a.medical)}</td></tr>` : '';
-    const prodTotalRow = prodRows ? `<tr style="font-weight:700;"><td>Total</td><td>${p.score ? fmtHrs(p.score) : '–'}</td><td>${prodMonths.some(m => ev.teamAvg[m]) ? fmtHrs(prodMonths.reduce((s, m) => s + (ev.teamAvg[m] || 0), 0)) : '–'}</td><td>${p.sheets ? fmtHrs(p.sheets) : '–'}</td>${usedDocs.map(([k]) => `<td>${p.docs[k] ? fmtHrs(p.docs[k]) : '–'}</td>`).join('')}<td>${p.rev ? fmtHrs(p.rev) : '–'}</td><td>${p.reviews || '–'}</td></tr>` : '';
+    const prodTotalRow = prodRows ? `<tr style="font-weight:700;"><td>Total</td><td>${p.score ? fmtHrs(p.score) : '–'}</td><td>${prodMonths.some(m => ev.teamAvg[m]) ? fmtHrs(prodMonths.reduce((s, m) => s + (ev.teamAvg[m] || 0), 0)) : '–'}</td><td>${p.sheets ? fmtHrs(p.sheets) : '–'}</td>${usedDocs.map(([k]) => `<td>${p.docs[k] ? fmtHrs(p.docs[k]) : '–'}</td>`).join('')}<td>${p.rev ? fmtHrs(p.rev) : '–'}</td><td>${p.reviews || '–'}</td><td>${p.wdw ? fmtHrs(p.wdw) : '–'}</td><td>${evRateCell(evRate(p, months))}</td><td>${evRework(p.rev, p.sheets) == null ? '–' : evRework(p.rev, p.sheets) + '%'}</td></tr>` : '';
     const projRows = Object.keys(p.projects).sort((x, y) => p.projects[y].sheets - p.projects[x].sheets).map(k => {
       const o = p.projects[k];
       return `<tr><td><b>${escapeHtml(k || '(No project)')}</b></td><td>${fmtHrs(o.sheets)}</td><td>${fmtHrs(o.score)}</td><td class="gm-note">${Object.keys(o.docs).sort((x, y) => o.docs[y] - o.docs[x]).map(d => escapeHtml(d || '(No type)') + ' ' + fmtHrs(o.docs[d])).join(' · ')}</td></tr>`;
@@ -3803,11 +3828,11 @@
     const notes = p.notes.length ? `<ol style="margin:8px 0 0;padding-inline-start:22px;font-size:13px;line-height:1.7;">${p.notes.slice().sort((x, y) => x.order - y.order).map(n => `<li dir="auto">${escapeHtml(n.note)}</li>`).join('')}</ol>` : '<div class="notif-empty">No notes written about this person.</div>';
     const table = (title, head, rows, empty) => `<div class="dash-card" style="margin-top:14px;"><h3 style="margin:0 0 4px;">${title}</h3>${rows ? `<div style="overflow-x:auto;"><table class="dash-table"><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="notif-empty">${empty}</div>`}</div>`;
     return `<div class="gm-chips" style="margin:0 0 4px;">${chips}</div>
-      ${table('Productivity by month', ['Month', 'Score', 'Team avg'].concat(['Sheets'], usedDocs.map(([, l]) => l), ['Revisions', 'Reviews']), prodRows + prodTotalRow, 'No productivity rows for this person in the selected months.')}
+      ${table('Productivity by month', ['Month', 'Score', 'Team avg'].concat(['Sheets'], usedDocs.map(([, l]) => l), ['Revisions', 'Reviews', 'Weighted dwgs', 'Rate / day', 'Rework']), prodRows + prodTotalRow, 'No productivity rows for this person in the selected months.')}
       ${table('Attendance by month', ['Month', 'Req. days', 'Actual days', 'Req. hours', 'Actual hours', 'Attendance', 'Overtime h', 'Day off', 'Medical'], attRows + attTotalRow, 'No attendance rows for this person in the selected months.')}
       ${table('Work by project', ['Project', 'Sheets', 'Score', 'By type'], projRows, 'No drawn sheets in the selected months.')}
       <div class="dash-card" style="margin-top:14px;"><h3 style="margin:0;">Incident report / notes</h3>${notes}</div>
-      <div class="dr-hint" style="margin-top:8px;"><b>Revisions</b> = sheets drawn on Rev.1 or later (the first issue, Rev.0, is the rest). <b>Team avg</b> = the average monthly score of the people who drew that month.</div>`;
+      <div class="dr-hint" style="margin-top:8px;"><b>Revisions</b> = sheets drawn on Rev.1 or later (the first issue, Rev.0, is the rest); <b>Rework</b> = Revisions ÷ Sheets. <b>Weighted dwgs</b> = REV.0 drawings weighted (SD BIM ×2.5, SD CAD ×1, RFP / QS ×1, Clean Copy ×0.5); <b>Rate / day</b> = weighted dwgs ÷ days attended (target ${EV_TARGET_RATE}; a month with no attendance row yet shows –). <b>Team avg</b> = the average monthly score of the people who drew that month.</div>`;
   }
 
   function drawEvaluation(){
