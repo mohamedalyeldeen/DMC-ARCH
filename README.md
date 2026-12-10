@@ -555,12 +555,30 @@ being lumped under "Team member."
 - **Project Progress** no longer uses in-app targets. It shows the
   `Database` sheet of `D:\Production\Dashboard.xlsx` (drawings, submitted,
   approved, pending, rejected, remaining per Project/Package).
-- New **Analysis** tab (owner, viewers, team leaders, seniors): Normal Hours
-  per project / month / person, from every Daily Report workbook in
-  `T:\Eng.Tarek-work status\Daily Reports\Architectural\Team`.
+- New **Analysis** tab (**owner and viewers only**): Normal Hours
+  per project / month / person, from the Daily Report workbooks in
+  `T:\Eng.Tarek-work status\Daily Reports\Architectural` (`Team` + `OLD` for people who left).
 - The hosted site can't read `D:\` / `T:\`, so the **owner** presses
   **Sync** on each tab: the browser (Chrome/Edge) reads the files, summarises
   them and uploads the summary to the `ProgressSync` / `HoursSync` tabs of the
   Google Sheet (created automatically; each sync replaces the whole tab).
   The chosen file/folder is remembered, so later syncs are one click.
   The Excel reader (SheetJS) is only downloaded when Sync is used.
+
+### Analysis: hours per drawing, filters by type/revision, and cost
+
+- The sync now also carries each row's **TYPE** and **REV NO.** and the number of drawings, so
+  Analysis shows **hours per drawing** and can be filtered by type (Shop Drawings / RFI / RFP /
+  ... or all types), revision, project, person and month range. Views: By project, By type
+  (expands to revisions), By month (hours, drawings, hours/drawing, cost, cost/drawing).
+- **Owner only — 💰 Sync cost**: reads the `2026` sheet of `D:\Salary adjustment\Salay track.xlsx`
+  (**Total Gross**, the newest salary block — Sep-26 — used for every month; an engineer without a
+  salary in it is left out) and spreads each engineer's gross monthly salary over the hours they logged that
+  month. Only completed months of 2026 are costed. Names are matched exactly, or a one-word
+  salary name ("Aya") to the one person with that first name; "Shrouq Hassan" = "Sherouq Ibrahim" (alias in `SALARY_ALIASES`). The upload is only the summed cost per
+  (month, project, type, revision) — no names or salaries — in the `CostSync` tab, readable only by
+  the owner (`GET /api/costs`).
+
+- Sync reads the **Architectural** folder (it contains `Team` and `OLD`). People with hours but no row in the salary
+  sheet (e.g. engineers who left) are asked for once: the owner types their gross monthly salary, which is kept only in
+  the owner's browser (never in the code or the sheet). The Analysis tab and `/api/hours` are limited to owner + viewers.

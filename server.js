@@ -517,14 +517,13 @@ app.post('/api/sync/progress', requireAuth, requireOwner, async (req, res) => {
 });
 
 // Analysis: Normal Hours per person / month / project from the Daily Report
-// workbooks. Everyone who can see team-wide views (owner, viewers, team
-// leaders, seniors) can read it; a plain member can't see colleagues' hours.
+// workbooks. Owner and viewers only — not team leaders, seniors or members.
 app.get('/api/hours', requireAuth, async (req, res) => {
   try {
-    if (!isTeamWide(req.user)) throw new Error('FORBIDDEN');
+    if (req.user.role !== 'owner' && !req.user.isViewer) throw new Error('FORBIDDEN');
     const rows = await readTab('HoursSync').catch(() => []);
     res.set('Cache-Control', 'no-store');
-    res.json({ rows: rows.map(r => ({ person: r.person, month: r.month, project: r.project, hours: r.hours, dwgs: r.dwgs })), syncedAt: rows.length ? rows[0].syncedAt : '' });
+    res.json({ rows: rows.map(r => ({ person: r.person, month: r.month, project: r.project, type: r.type || '(No type)', rev: r.rev || '(No rev)', hours: r.hours, dwgs: r.dwgs })), syncedAt: rows.length ? rows[0].syncedAt : '' });
   } catch (e) { sendErr(res, e); }
 });
 
@@ -537,15 +536,50 @@ app.post('/api/sync/hours', requireAuth, requireOwner, async (req, res) => {
     const byKey = {};
     raw.forEach(r => {
       const person = syncText(r && r.person, 80), month = syncText(r && r.month, 7), project = canonProject(r && r.project) || '(No project)';
+      const type = syncText(r && r.type, 40) || '(No type)', rev = syncText(r && r.rev, 40) || '(No rev)';
       if (!person || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return;
-      const k = person.toLowerCase() + '|' + month + '|' + project.toLowerCase();
-      const o = byKey[k] = byKey[k] || { person, month, project, hours: 0, dwgs: 0, syncedAt };
+      const k = [person, month, project, type, rev].join('|').toLowerCase();
+      const o = byKey[k] = byKey[k] || { person, month, project, type, rev, hours: 0, dwgs: 0, syncedAt };
       o.hours += syncNum(r.hours, 0, 1e5); o.dwgs += syncNum(r.dwgs, 0, 1e6);
     });
     const rows = Object.values(byKey).map(o => Object.assign(o, { hours: Math.round(o.hours * 100) / 100 }));
     if (!rows.length) throw syncFail('No hours found in those files.');
     await updateTab('HoursSync', () => rows);
     res.json({ saved: rows.length, people: new Set(rows.map(r => r.person)).size, syncedAt });
+  } catch (e) { sendErr(res, e); }
+});
+
+// Engineering cost per (month, project, type, rev), computed in the owner's
+// browser from the salary workbook (gross salaries) and the daily-report hours.
+// Only the summed result is uploaded — no names, no individual salaries — and
+// ONLY the owner can read or write it.
+app.get('/api/costs', requireAuth, requireOwner, async (req, res) => {
+  try {
+    const rows = await readTab('CostSync').catch(() => []);
+    res.set('Cache-Control', 'no-store');
+    res.json({ rows: rows.map(r => ({ month: r.month, project: r.project, type: r.type || '(No type)', rev: r.rev || '(No rev)', cost: r.cost, hours: r.hours, dwgs: r.dwgs })), syncedAt: rows.length ? rows[0].syncedAt : '' });
+  } catch (e) { sendErr(res, e); }
+});
+
+app.post('/api/sync/costs', requireAuth, requireOwner, async (req, res) => {
+  try {
+    const raw = req.body.rows;
+    if (!Array.isArray(raw) || !raw.length) throw syncFail('No cost rows were calculated.');
+    if (raw.length > 15000) throw syncFail('Too many rows in that upload.');
+    const syncedAt = new Date().toISOString();
+    const byKey = {};
+    raw.forEach(r => {
+      const month = syncText(r && r.month, 7), project = canonProject(r && r.project) || '(No project)';
+      const type = syncText(r && r.type, 40) || '(No type)', rev = syncText(r && r.rev, 40) || '(No rev)';
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return;
+      const k = [month, project, type, rev].join('|').toLowerCase();
+      const o = byKey[k] = byKey[k] || { month, project, type, rev, cost: 0, hours: 0, dwgs: 0, syncedAt };
+      o.cost += syncNum(r.cost, 0, 1e10); o.hours += syncNum(r.hours, 0, 1e6); o.dwgs += syncNum(r.dwgs, 0, 1e6);
+    });
+    const rows = Object.values(byKey).map(o => Object.assign(o, { cost: Math.round(o.cost), hours: Math.round(o.hours * 100) / 100 }));
+    if (!rows.length) throw syncFail('No cost rows were calculated.');
+    await updateTab('CostSync', () => rows);
+    res.json({ saved: rows.length, syncedAt });
   } catch (e) { sendErr(res, e); }
 });
 

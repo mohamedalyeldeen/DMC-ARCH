@@ -383,7 +383,7 @@
     renderNotifBadge();
     renderChatBadge();
     renderSidebar();
-    document.getElementById('tabAnalysisBtn').style.display = isLeaderLike() ? 'inline-block' : 'none';
+    document.getElementById('tabAnalysisBtn').style.display = (isOwner() || isViewer()) ? 'inline-block' : 'none'; // owner + viewers only
     document.getElementById('tabPcPasswordBtn').style.display = isViewer() ? 'none' : 'inline-block';
     document.getElementById('tabGamesBtn').style.display = isViewer() ? 'none' : 'inline-block';
     document.getElementById('myStatsBtn').style.display = (isOwner() || isViewer()) ? 'none' : 'inline-block';
@@ -449,7 +449,7 @@
       document.getElementById('gamesView').style.display='block';
       document.getElementById('newTaskBtn').style.display='none';
       renderGamesTab();
-    } else if(activeTab==='analysis' && isLeaderLike()){
+    } else if(activeTab==='analysis' && (isOwner() || isViewer())){
       document.getElementById('viewTitle').textContent = 'Analysis';
       document.getElementById('analysisView').style.display='block';
       document.getElementById('newTaskBtn').style.display='none';
@@ -2881,9 +2881,9 @@
   function idbOpen(){ return new Promise((res, rej)=>{ const r = indexedDB.open('click-sync', 1); r.onupgradeneeded = ()=> r.result.createObjectStore('h'); r.onsuccess = ()=> res(r.result); r.onerror = ()=> rej(r.error); }); }
   async function idbGet(k){ try{ const db = await idbOpen(); return await new Promise(res=>{ const q = db.transaction('h').objectStore('h').get(k); q.onsuccess = ()=> res(q.result || null); q.onerror = ()=> res(null); }); }catch(e){ return null; } }
   async function idbSet(k, v){ try{ const db = await idbOpen(); await new Promise(res=>{ const t = db.transaction('h', 'readwrite'); t.objectStore('h').put(v, k); t.oncomplete = ()=> res(); t.onerror = ()=> res(); }); }catch(e){} }
-  async function syncPick(kind, forcePick){
+  async function syncPick(kind, forcePick, keyName){
     if(!(window.showOpenFilePicker && window.showDirectoryPicker)) throw new Error('Sync needs Chrome or Edge on a computer.');
-    const key = kind === 'file' ? 'dashboardFile' : 'teamDir';
+    const key = keyName || (kind === 'file' ? 'dashboardFile' : 'teamDir');
     if(!forcePick){
       const saved = await idbGet(key);
       if(saved){
@@ -2964,17 +2964,27 @@
     alert('Synced ' + res.saved + ' projects from ' + file.name + '.');
   }
 
-  // Team folder of Daily Report workbooks -> Normal Hours per (person, month, project).
-  async function syncHours(setLabel, forcePick){
-    const dir = await syncPick('dir', forcePick);
-    const XLSX = await loadXlsxLib();
+  // Team folder of Daily Report workbooks -> Normal Hours + drawings per (person, month, project, type, rev).
+  // The picked folder is "Architectural", which holds "Team" (current engineers) and "OLD"
+  // (people who left). If someone picks "Team" itself, just that folder is read.
+  async function dailyReportDirs(root){
+    let team = null;
+    try{ team = await root.getDirectoryHandle('Team'); }catch(e){}
+    if(!team) return [root];
+    const dirs = [team];
+    try{ dirs.push(await root.getDirectoryHandle('OLD')); }catch(e){}
+    return dirs;
+  }
+  async function readHours(root, XLSX, setLabel){
     const handles = [];
-    for await (const [name, h] of dir.entries()){
-      if(h.kind === 'file' && /\.xls[xm]$/i.test(name) && !name.startsWith('~$')) handles.push(h);
+    for(const dir of await dailyReportDirs(root)){
+      for await (const [name, h] of dir.entries()){
+        if(h.kind === 'file' && /\.xls[xm]$/i.test(name) && !name.startsWith('~$')) handles.push(h);
+      }
     }
-    if(!handles.length) throw new Error('No Excel files in that folder. Pick the "Team" folder of the Daily Reports.');
+    if(!handles.length) throw new Error('No Excel files found. Pick the "Architectural" folder of the Daily Reports (the one that contains "Team" and "OLD").');
     handles.sort((a, b) => a.name.localeCompare(b.name));
-    const by = {}, skipped = [], people = new Set();
+    const by = {}, skipped = [];
     for(let i = 0; i < handles.length; i++){
       const h = handles[i];
       setLabel('Reading ' + (i + 1) + '/' + handles.length + '…');
@@ -2983,32 +2993,145 @@
         const ws = wb.Sheets && wb.Sheets['Database'];
         if(!ws){ skipped.push(h.name + ' (no Database sheet)'); continue; }
         const aoa = XLSX.utils.sheet_to_json(ws, {header: 1, raw: true, defval: ''});
-        const c = xlColumns(aoa[0] || [], ['date', 'project', 'normal hours', 'no of dwgs']);
+        const c = xlColumns(aoa[0] || [], ['date', 'project', 'type', 'rev no.', 'normal hours', 'no of dwgs']);
         if(c['date'] < 0 || c['normal hours'] < 0){ skipped.push(h.name + ' (columns not found)'); continue; }
         const person = h.name.replace(/\.[^.]+$/, '');
-        people.add(person);
         for(let r = 1; r < aoa.length; r++){
           const row = aoa[r];
           const hours = xlNum(row[c['normal hours']]);
-          if(!(hours > 0)) continue;
+          const dwgs = c['no of dwgs'] >= 0 ? xlNum(row[c['no of dwgs']]) : 0;
+          if(!(hours > 0) && !(dwgs > 0)) continue;
           const month = xlMonth(row[c['date']]);
           if(!month) continue;
           const project = c['project'] >= 0 ? xlNorm(row[c['project']]) : '';
-          const k = person + '|' + month + '|' + project.toLowerCase();
-          const o = by[k] = by[k] || {person, month, project, hours: 0, dwgs: 0};
-          o.hours += hours;
-          if(c['no of dwgs'] >= 0) o.dwgs += xlNum(row[c['no of dwgs']]);
+          const type = c['type'] >= 0 ? xlNorm(row[c['type']]) : '';
+          const rev = c['rev no.'] >= 0 ? xlNorm(row[c['rev no.']]) : '';
+          const k = [person, month, project, type, rev].join('|').toLowerCase();
+          const o = by[k] = by[k] || {person, month, project, type, rev, hours: 0, dwgs: 0};
+          o.hours += Math.max(0, hours); o.dwgs += dwgs;
         }
       }catch(e){ skipped.push(h.name + ' (' + ((e && e.message) || 'unreadable') + ')'); }
     }
-    const rows = Object.values(by);
+    return {rows: Object.values(by), skipped};
+  }
+
+  async function syncHours(setLabel, forcePick){
+    const dir = await syncPick('dir', forcePick, 'archDir');
+    const XLSX = await loadXlsxLib();
+    const {rows, skipped} = await readHours(dir, XLSX, setLabel);
     if(!rows.length) throw new Error('No hours found in those files.' + (skipped.length ? '\n\nSkipped:\n' + skipped.join('\n') : ''));
     setLabel('Uploading…');
     const res = await api('POST', '/api/sync/hours', {rows});
     alert('Synced ' + res.people + ' people (' + res.saved + ' summary rows).' + (skipped.length ? '\n\nSkipped:\n' + skipped.join('\n') : ''));
   }
 
-  const syncBtnsHtml = (id, label, changeId) => `<span style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;"><button type="button" class="primary-btn" id="${id}" style="font-size:11.5px;padding:6px 12px;">${label}</button><button type="button" class="gm-link" id="${changeId}" title="Choose a different file/folder next time">change source</button></span>`;
+  // "Salay track.xlsx", sheet "2026": one row per engineer with salary blocks side by side
+  // (Basic / Car / Inflation / Total Gross / Net / Last Increase), each block dated in the row
+  // above its header (e.g. Jun-26, Sep-26). We use "Total Gross" only.
+  async function readSalaries(file, XLSX){
+    const wb = XLSX.read(await file.arrayBuffer(), {type: 'array', sheets: '2026'});
+    const ws = wb.Sheets && wb.Sheets['2026'];
+    if(!ws) throw new Error('That workbook has no "2026" sheet. Pick D:\\Salary adjustment\\Salay track.xlsx.');
+    const aoa = XLSX.utils.sheet_to_json(ws, {header: 1, raw: true, defval: ''});
+    const low = row => row.map(v => xlNorm(v).toLowerCase());
+    const hi = aoa.findIndex(r => low(r).includes('name'));
+    if(hi < 0) throw new Error('Couldn\'t find the "Name" header in the 2026 sheet.');
+    const head = low(aoa[hi]), dates = hi > 0 ? aoa[hi - 1] : [];
+    const nameCol = head.indexOf('name');
+    const blocks = [];
+    head.forEach((h, gc) => {
+      if(h !== 'total gross') return;
+      let bc = -1;
+      for(let j = gc - 1; j >= Math.max(0, gc - 4); j--){ if(head[j] === 'basic'){ bc = j; break; } }
+      let month = '';
+      for(let j = Math.max(0, bc >= 0 ? bc : gc - 3); j <= gc && !month; j++) month = xlMonth(dates[j]);
+      if(month) blocks.push({gc, bc, month});
+    });
+    if(!blocks.length) throw new Error('Couldn\'t find dated "Total Gross" columns in the 2026 sheet.');
+    const people = [];
+    for(let r = hi + 1; r < aoa.length; r++){
+      const name = xlNorm(aoa[r][nameCol]);
+      if(!name) continue;
+      const mine = blocks.map(b => ({month: b.month, gross: xlNum(aoa[r][b.gc]), basic: b.bc >= 0 ? xlNum(aoa[r][b.bc]) : 1}))
+        .filter(b => b.gross > 0 && b.basic > 0) // a block without a basic salary is an unfinished one
+        .sort((a, b) => a.month.localeCompare(b.month));
+      people.push({name, blocks: mine});
+    }
+    // Every month is costed with the NEWEST salaries in the sheet (Sep-26 today); an engineer
+    // without a salary in that newest block has no salary for costing.
+    const latest = people.reduce((mx, p) => p.blocks.reduce((m, b) => b.month > m ? b.month : m, mx), '');
+    people.forEach(p => { p.blocks = p.blocks.filter(b => b.month === latest); });
+    people.latest = latest;
+    return people;
+  }
+  // Same person written differently in the daily-report file name and the salary sheet.
+  const SALARY_ALIASES = {'shrouq hassan': 'sherouq ibrahim'};
+  // A salary row for an hours person: same full name, an alias, or a one-word salary name ("Aya")
+  // that is exactly one person's first name.
+  function matchSalary(person, salaries, allPersons){
+    const key = s => xlNorm(s).toLowerCase();
+    const want = SALARY_ALIASES[key(person)] || key(person);
+    const exact = salaries.find(s => key(s.name) === want);
+    if(exact) return exact;
+    const first = key(person).split(' ')[0];
+    const same = salaries.filter(s => !key(s.name).includes(' ') && key(s.name) === first);
+    const peopleWithFirst = allPersons.filter(p => key(p).split(' ')[0] === first);
+    return same.length === 1 && peopleWithFirst.length === 1 ? same[0] : null;
+  }
+
+  // Engineering cost = each engineer's gross monthly salary spread over the hours they logged
+  // that month (so a month's payroll is fully assigned to the projects/types they worked on).
+  // Only completed months of 2026 are costed. Uploads the SUMMED result only — no names, no salaries.
+  async function syncCost(setLabel, forcePick){
+    const salFile = await syncPick('file', forcePick, 'salaryFile');
+    const dir = await syncPick('dir', false, 'archDir');
+    const XLSX = await loadXlsxLib();
+    setLabel('Reading salaries…');
+    const salaries = await readSalaries(await salFile.getFile(), XLSX);
+    const {rows, skipped} = await readHours(dir, XLSX, setLabel);
+    const persons = Array.from(new Set(rows.map(r => r.person)));
+    const sal = {};
+    persons.forEach(p => { sal[p] = matchSalary(p, salaries, persons); });
+    const now = new Date(), cur = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+    // People with hours but no row in the salary sheet (e.g. engineers who left): ask for their
+    // gross monthly salary once. It is kept only in this browser, never in the code or the sheet.
+    const extra = (await idbGet('extraSalaries')) || {};
+    const needs = persons.filter(p => !sal[p] && rows.some(r => r.person === p && r.hours > 0 && r.month >= '2026-01' && r.month < cur));
+    let extraChanged = false;
+    for(const p of needs){
+      let v = extra[p];
+      if(!(v > 0) || forcePick){
+        const ans = prompt('No salary found for "' + p + '" in the salary sheet.\nEnter their gross monthly salary (leave empty to skip them):', v > 0 ? String(v) : '');
+        if(ans !== null){ const n = parseFloat(String(ans).replace(/,/g, '')); if(n > 0){ v = n; extra[p] = n; extraChanged = true; } }
+      }
+      if(v > 0) sal[p] = {name: p, blocks: [{month: '', gross: v, basic: v}]};
+    }
+    if(extraChanged) await idbSet('extraSalaries', extra);
+    const tot = {};
+    rows.forEach(r => { const k = r.person + '|' + r.month; tot[k] = (tot[k] || 0) + r.hours; });
+    const by = {}, missing = new Set(), months = new Set();
+    let cost = 0;
+    rows.forEach(r => {
+      if(r.month < '2026-01' || r.month >= cur || !(r.hours > 0)) return;
+      const b = sal[r.person] ? sal[r.person].blocks[0] : null;
+      if(!b){ missing.add(r.person); return; }
+      const c = b.gross * r.hours / tot[r.person + '|' + r.month];
+      const k = [r.month, r.project, r.type, r.rev].join('|').toLowerCase();
+      const o = by[k] = by[k] || {month: r.month, project: r.project, type: r.type, rev: r.rev, cost: 0, hours: 0, dwgs: 0};
+      o.cost += c; o.hours += r.hours; o.dwgs += r.dwgs;
+      cost += c; months.add(r.month);
+    });
+    const out = Object.values(by);
+    if(!out.length) throw new Error('No cost could be calculated (no matching salaries for the completed months of 2026).' + (missing.size ? '\n\nNo salary found for: ' + Array.from(missing).join(', ') : ''));
+    setLabel('Uploading…');
+    const res = await api('POST', '/api/sync/costs', {rows: out});
+    const ms = Array.from(months).sort();
+    alert('Cost synced for ' + ms[0] + ' → ' + ms[ms.length - 1] + ' (' + res.saved + ' rows).\nUsing the ' + fmtMonthLabel(salaries.latest) + ' salaries (gross) for every month.\nTotal engineering cost in that period: ' + Math.round(cost).toLocaleString('en-US') + '\n(The current month is left out until it ends.)'
+      + (missing.size ? '\n\nNo salary found for: ' + Array.from(missing).join(', ') + '\nTheir hours are not included in the cost.' : '')
+      + (skipped.length ? '\n\nSkipped files:\n' + skipped.join('\n') : ''));
+  }
+
+  const syncBtnsHtml = (id, label, changeId, changeLabel) => `<span style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;"><button type="button" class="primary-btn" id="${id}" style="font-size:11.5px;padding:6px 12px;">${label}</button><button type="button" class="gm-link" id="${changeId}" title="Choose a different file/folder next time">${changeLabel || "change source"}</button></span>`;
 
   // ---------- PROJECT PROGRESS TAB (its own tab — split out of Productivity) ----------
   // Numbers come from D:\Production\Dashboard.xlsx (its "Database" sheet), uploaded by the
@@ -3140,19 +3263,27 @@
     if(change) change.addEventListener('click', ()=> go(true));
   }
 
-  // ---------- ANALYSIS TAB: hours per project, from the team's Daily Report workbooks ----------
-  // Owner's Sync reads every workbook in the Team folder and uploads Normal Hours
-  // summed per (person, month, project). Visible to owner / viewers / leaders / seniors.
+  // ---------- ANALYSIS TAB: hours (and cost) per project, from the team's Daily Report workbooks ----------
+  // Owner's Sync reads every workbook in the Team folder and uploads Normal Hours + drawings
+  // summed per (person, month, project, type, rev). Visible to owner / viewers / leaders / seniors.
+  // The OWNER also gets cost columns (see syncCost): gross salaries spread over logged hours.
   let anLoaded = false, anLoading = false, anFetchedAt = 0;
   let anData = {rows: [], syncedAt: ''};
-  let anFilters = {from: '', to: '', person: ''};
-  let anMode = 'project'; // 'project' | 'month'
-  let anOpen = new Set();  // expanded projects in the "By project" view
+  let anCost = null;       // {rows, syncedAt} — owner only
+  let anFilters = {from: '', to: '', person: '', project: '', type: '', rev: ''};
+  let anMode = 'project';  // 'project' | 'type' | 'month'
+  let anMetric = 'hours';  // month view: 'hours' | 'dwgs' | 'hpd' | 'cost' | 'cpd'
+  let anOpen = new Set();  // expanded rows
   const anInputStyle = 'padding:6px 8px;border-radius:3px;border:1px solid var(--line-on-ink);background:var(--ink);color:var(--text-on-ink);font-size:12px;';
+  const anBlankFilters = () => ({from: '', to: '', person: '', project: '', type: '', rev: ''});
+  const anTypeLabel = t => /^shop drawings$/i.test(t) ? 'Shop Drawings (SD)' : t;
+  const fmtMoney = v => Math.round(v || 0).toLocaleString('en-US');
+  const fmtRatio = v => v == null ? '—' : (Math.round(v * 10) / 10).toLocaleString('en-US');
+  const fmtDwgs = v => v > 0 ? fmtHrs(v) : '—';
 
   function clearAnalysis(){
-    anLoaded = false; anLoading = false; anFetchedAt = 0; anData = {rows: [], syncedAt: ''};
-    anFilters = {from: '', to: '', person: ''}; anMode = 'project'; anOpen = new Set();
+    anLoaded = false; anLoading = false; anFetchedAt = 0; anData = {rows: [], syncedAt: ''}; anCost = null;
+    anFilters = anBlankFilters(); anMode = 'project'; anMetric = 'hours'; anOpen = new Set();
     ppLoaded = false; ppFetchedAt = 0; ppSyncedAt = ''; ppRows = [];
     const a = document.getElementById('analysisView'); if(a) a.innerHTML = '';
     const p = document.getElementById('projectProgressView'); if(p) p.innerHTML = '';
@@ -3165,62 +3296,108 @@
     anLoading = true;
     if(!anLoaded) el.innerHTML = skeletonHtml();
     try{
-      const d = await api('GET', '/api/hours');
-      const changed = !anLoaded || d.syncedAt !== anData.syncedAt;
-      anData = {rows: d.rows || [], syncedAt: d.syncedAt || ''}; anLoaded = true; anFetchedAt = Date.now();
+      const [d, c] = await Promise.all([
+        api('GET', '/api/hours'),
+        isOwner() ? api('GET', '/api/costs').catch(() => null) : Promise.resolve(null)
+      ]);
+      const changed = !anLoaded || d.syncedAt !== anData.syncedAt || (c && c.syncedAt) !== (anCost && anCost.syncedAt);
+      anData = {rows: d.rows || [], syncedAt: d.syncedAt || ''}; anCost = c; anLoaded = true; anFetchedAt = Date.now();
       if(changed || force) drawAnalysis();
     }catch(e){
       if(!anLoaded) el.innerHTML = `<div class="notif-empty">${escapeHtml(e.message)}</div>`;
     }finally{ anLoading = false; }
   }
 
-  function anFiltered(){
+  // Cost is only shown to the owner, only when synced, and not when filtering to one person
+  // (the cost data carries no names).
+  const anCostOn = () => isOwner() && !!anCost && !!anCost.rows.length && !anFilters.person;
+  function anPass(r, withPerson){
     const f = anFilters;
-    return anData.rows.filter(r => (!f.from || r.month >= f.from) && (!f.to || r.month <= f.to) && (!f.person || r.person === f.person));
+    return (!f.from || r.month >= f.from) && (!f.to || r.month <= f.to) && (!f.project || r.project === f.project)
+      && (!f.type || r.type === f.type) && (!f.rev || r.rev === f.rev) && (!withPerson || !f.person || r.person === f.person);
   }
+  // Groups the filtered hours (and cost) rows. keyFn maps a row to its group key.
+  function anGroup(keyFn){
+    const m = {};
+    const slot = k => m[k] = m[k] || {key: k, hours: 0, dwgs: 0, people: {}, cost: 0, cHours: 0, cDwgs: 0};
+    anData.rows.forEach(r => { if(!anPass(r, true)) return; const o = slot(keyFn(r)); o.hours += r.hours; o.dwgs += r.dwgs; o.people[r.person] = (o.people[r.person] || 0) + r.hours; });
+    if(anCostOn()) anCost.rows.forEach(r => { if(!anPass(r, false)) return; const o = slot(keyFn(r)); o.cost += r.cost; o.cHours += r.hours; o.cDwgs += r.dwgs; });
+    return m;
+  }
+  const anHpd = o => o.dwgs > 0 ? o.hours / o.dwgs : null;
+  const anCpd = o => o.cDwgs > 0 ? o.cost / o.cDwgs : null;
 
-  function anProjectTable(rows){
-    const by = {};
-    rows.forEach(r=>{
-      const p = by[r.project] = by[r.project] || {project: r.project, hours: 0, dwgs: 0, people: {}};
-      p.hours += r.hours; p.dwgs += r.dwgs; p.people[r.person] = (p.people[r.person] || 0) + r.hours;
-    });
-    const list = Object.values(by).sort((a, b) => b.hours - a.hours);
-    const total = list.reduce((s, p) => s + p.hours, 0);
-    const max = list.length ? list[0].hours : 0;
-    const body = list.map(p=>{
-      const open = anOpen.has(p.project);
-      const ppl = Object.keys(p.people).sort((a, b) => p.people[b] - p.people[a]);
-      const head = `<tr class="an-row" data-an-proj="${escAttr(p.project)}" style="cursor:pointer;">
-        <td>${open ? '▾' : '▸'} <b>${escapeHtml(p.project)}</b></td>
-        <td><b>${fmtHrs(p.hours)}</b></td>
-        <td>${total > 0 ? Math.round(p.hours / total * 100) : 0}%</td>
-        <td style="width:26%;"><div class="bar-track" style="width:100%;"><div class="bar-fill" style="width:${max > 0 ? Math.round(p.hours / max * 100) : 0}%;"></div></div></td>
-        <td>${fmtHrs(p.hours / 8)}</td><td>${ppl.length}</td><td>${p.dwgs ? fmtHrs(p.dwgs) : '—'}</td></tr>`;
-      const sub = open ? ppl.map(n=>`<tr style="background:var(--ink);"><td style="padding-left:28px;color:var(--text-dim-on-ink);">${escapeHtml(n)}</td><td>${fmtHrs(p.people[n])}</td><td>${p.hours > 0 ? Math.round(p.people[n] / p.hours * 100) : 0}%</td><td></td><td>${fmtHrs(p.people[n] / 8)}</td><td></td><td></td></tr>`).join('') : '';
-      return head + sub;
+  // One summary table: rows are projects or types; click a row to expand (people for a project,
+  // revisions for a type). Returns {html, tsv}.
+  function anSummary(){
+    const byType = anMode === 'type';
+    const groups = Object.values(anGroup(r => byType ? r.type : r.project)).sort((a, b) => (b.hours - a.hours) || (b.cost - a.cost));
+    const subGroups = byType ? anGroup(r => r.type + '\u0001' + r.rev) : null;
+    const cost = anCostOn();
+    const total = groups.reduce((s, p) => s + p.hours, 0);
+    const max = groups.length ? Math.max.apply(null, groups.map(g => g.hours)) : 0;
+    const tot = groups.reduce((t, g) => { t.hours += g.hours; t.dwgs += g.dwgs; t.cost += g.cost; t.cHours += g.cHours; t.cDwgs += g.cDwgs; return t; }, {hours: 0, dwgs: 0, cost: 0, cHours: 0, cDwgs: 0});
+    const costCells = o => cost ? `<td>${o.cHours || o.cost ? fmtMoney(o.cost) : '—'}</td><td>${fmtRatio(anCpd(o))}</td>` : '';
+    const head = [byType ? 'Type' : 'Project', 'Hours', '% of total', '', 'Drawings', 'Hours / drawing'].concat(cost ? ['Cost', 'Cost / drawing'] : [], byType ? [] : ['People']);
+    const tsv = [head.filter(h => h).join('\t')];
+    const body = groups.map(g => {
+      const open = anOpen.has(g.key);
+      const label = byType ? anTypeLabel(g.key) : g.key;
+      tsv.push([label, round2(g.hours), total > 0 ? Math.round(g.hours / total * 100) + '%' : '', g.dwgs || '', fmtRatioRaw(anHpd(g))].concat(cost ? [Math.round(g.cost), fmtRatioRaw(anCpd(g))] : [], byType ? [] : [Object.keys(g.people).length]).join('\t'));
+      let html = `<tr class="an-row" data-an-key="${escAttr(g.key)}" style="cursor:pointer;">
+        <td>${open ? '▾' : '▸'} <b>${escapeHtml(label)}</b></td>
+        <td><b>${fmtHrs(g.hours)}</b></td>
+        <td>${total > 0 ? Math.round(g.hours / total * 100) : 0}%</td>
+        <td style="width:18%;"><div class="bar-track" style="width:100%;"><div class="bar-fill" style="width:${max > 0 ? Math.round(g.hours / max * 100) : 0}%;"></div></div></td>
+        <td>${fmtDwgs(g.dwgs)}</td><td><b>${fmtRatio(anHpd(g))}</b></td>${costCells(g)}${byType ? '' : `<td>${Object.keys(g.people).length}</td>`}</tr>`;
+      if(open){
+        if(byType){
+          Object.values(subGroups).filter(s => s.key.split('\u0001')[0] === g.key).sort((a, b) => b.hours - a.hours).forEach(s => {
+            html += `<tr style="background:var(--ink);"><td style="padding-left:28px;color:var(--text-dim-on-ink);">${escapeHtml(s.key.split('\u0001')[1])}</td><td>${fmtHrs(s.hours)}</td><td>${g.hours > 0 ? Math.round(s.hours / g.hours * 100) : 0}%</td><td></td><td>${fmtDwgs(s.dwgs)}</td><td>${fmtRatio(anHpd(s))}</td>${costCells(s)}</tr>`;
+          });
+        }else{
+          Object.keys(g.people).sort((a, b) => g.people[b] - g.people[a]).forEach(n => {
+            html += `<tr style="background:var(--ink);"><td style="padding-left:28px;color:var(--text-dim-on-ink);">${escapeHtml(n)}</td><td>${fmtHrs(g.people[n])}</td><td>${g.hours > 0 ? Math.round(g.people[n] / g.hours * 100) : 0}%</td><td></td><td></td><td></td>${cost ? '<td></td><td></td>' : ''}<td></td></tr>`;
+          });
+        }
+      }
+      return html;
     }).join('');
+    const totalRow = `<tr style="font-weight:700;"><td>Total</td><td>${fmtHrs(tot.hours)}</td><td></td><td></td><td>${fmtDwgs(tot.dwgs)}</td><td>${fmtRatio(anHpd(tot))}</td>${costCells(tot)}${byType ? '' : '<td></td>'}</tr>`;
+    tsv.push(['Total', round2(tot.hours), '', tot.dwgs || '', fmtRatioRaw(anHpd(tot))].concat(cost ? [Math.round(tot.cost), fmtRatioRaw(anCpd(tot))] : [], byType ? [] : ['']).join('\t'));
     return {
-      list, total,
-      html: list.length ? `<div style="overflow-x:auto;"><table class="dash-table"><thead><tr><th>Project</th><th>Hours</th><th>% of total</th><th></th><th>Days (8h)</th><th>People</th><th>Drawings</th></tr></thead><tbody>${body}
-        <tr style="font-weight:700;"><td>Total</td><td>${fmtHrs(total)}</td><td></td><td></td><td>${fmtHrs(total / 8)}</td><td></td><td></td></tr></tbody></table></div>
-        <div class="dr-hint" style="margin-top:8px;">Click a project to see how the hours split between people. Hours are the “Normal Hours” column of each engineer's Daily Report; a day is counted as 8 hours.</div>`
+      tsv: tsv.join('\n'),
+      html: groups.length ? `<div style="overflow-x:auto;"><table class="dash-table"><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${body}${totalRow}</tbody></table></div>
+        <div class="dr-hint" style="margin-top:8px;">Click a row to see ${byType ? 'its revisions' : 'how the hours split between people'}. <b>Hours / drawing</b> = Normal Hours ÷ “NO OF DWGS” for the rows selected by the filters (types such as Modeling or Coordination have hours but no drawings, so they show “—” on their own).</div>`
         : '<div class="notif-empty">No hours match these filters.</div>'
     };
   }
+  const round2 = v => Math.round(v * 100) / 100;
+  const fmtRatioRaw = v => v == null ? '' : Math.round(v * 100) / 100;
 
-  function anMonthTable(rows){
-    const months = Array.from(new Set(rows.map(r => r.month))).sort();
-    const by = {};
-    rows.forEach(r=>{ const p = by[r.project] = by[r.project] || {project: r.project, total: 0, m: {}}; p.total += r.hours; p.m[r.month] = (p.m[r.month] || 0) + r.hours; });
-    const list = Object.values(by).sort((a, b) => b.total - a.total);
-    const colTot = {}; months.forEach(m => { colTot[m] = list.reduce((s, p) => s + (p.m[m] || 0), 0); });
-    const grand = list.reduce((s, p) => s + p.total, 0);
+  const AN_METRICS = {
+    hours: {label: 'Hours', val: o => o.hours, fmt: v => v ? fmtHrs(v) : '', cost: false},
+    dwgs: {label: 'Drawings', val: o => o.dwgs, fmt: v => v ? fmtHrs(v) : '', cost: false},
+    hpd: {label: 'Hours / drawing', val: anHpd, fmt: v => v == null ? '' : fmtRatio(v), cost: false},
+    cost: {label: 'Cost', val: o => o.cHours || o.cost ? o.cost : null, fmt: v => v == null ? '' : fmtMoney(v), cost: true},
+    cpd: {label: 'Cost / drawing', val: anCpd, fmt: v => v == null ? '' : fmtMoney(v), cost: true}
+  };
+  function anMonthTable(){
+    const cost = anCostOn();
+    if(!cost && AN_METRICS[anMetric].cost) anMetric = 'hours';
+    const M = AN_METRICS[anMetric];
+    const cells = anGroup(r => r.project + '\u0001' + r.month);
+    const byProj = anGroup(r => r.project), byMonth = anGroup(r => r.month);
+    const months = Object.keys(byMonth).sort();
+    const list = Object.values(byProj).sort((a, b) => (b.hours - a.hours) || (b.cost - a.cost));
+    const cell = o => { const t = o ? M.fmt(M.val(o)) : ''; return t === '' ? '<span class="gm-note">–</span>' : t; };
+    const tsv = [['Project'].concat(months.map(fmtMonthLabel), ['Total']).join('\t')]
+      .concat(list.map(p => [p.key].concat(months.map(m => { const o = cells[p.key + '\u0001' + m]; const v = o ? M.val(o) : null; return v == null || v === 0 ? '' : round2(v); }), [round2(M.val(p) || 0)]).join('\t')));
     return {
-      months, list, colTot, grand,
-      html: list.length ? `<div style="overflow-x:auto;"><table class="dash-table"><thead><tr><th>Project</th>${months.map(m=>`<th>${fmtMonthLabel(m)}</th>`).join('')}<th>Total</th></tr></thead><tbody>${
-        list.map(p=>`<tr><td><b>${escapeHtml(p.project)}</b></td>${months.map(m=>`<td>${p.m[m] ? fmtHrs(p.m[m]) : '<span class="gm-note">–</span>'}</td>`).join('')}<td><b>${fmtHrs(p.total)}</b></td></tr>`).join('')
-      }<tr style="font-weight:700;"><td>Total</td>${months.map(m=>`<td>${fmtHrs(colTot[m])}</td>`).join('')}<td>${fmtHrs(grand)}</td></tr></tbody></table></div>`
+      tsv: tsv.join('\n'),
+      html: list.length ? `<div style="overflow-x:auto;"><table class="dash-table"><thead><tr><th>Project</th>${months.map(m => `<th>${fmtMonthLabel(m)}</th>`).join('')}<th>Total</th></tr></thead><tbody>${
+        list.map(p => `<tr><td><b>${escapeHtml(p.key)}</b></td>${months.map(m => `<td>${cell(cells[p.key + '\u0001' + m])}</td>`).join('')}<td><b>${cell(p)}</b></td></tr>`).join('')
+      }<tr style="font-weight:700;"><td>Total</td>${months.map(m => `<td>${cell(byMonth[m])}</td>`).join('')}<td>${cell(Object.values(byMonth).reduce((t, g) => { t.hours += g.hours; t.dwgs += g.dwgs; t.cost += g.cost; t.cHours += g.cHours; t.cDwgs += g.cDwgs; return t; }, {hours: 0, dwgs: 0, cost: 0, cHours: 0, cDwgs: 0}))}</td></tr></tbody></table></div>`
         : '<div class="notif-empty">No hours match these filters.</div>'
     };
   }
@@ -3228,34 +3405,44 @@
   function drawAnalysis(){
     const el = document.getElementById('analysisView');
     const all = anData.rows;
-    const months = Array.from(new Set(all.map(r => r.month))).sort();
-    const people = Array.from(new Set(all.map(r => r.person))).sort((a, b) => a.localeCompare(b));
-    const rows = anFiltered();
-    const view = anMode === 'month' ? anMonthTable(rows) : anProjectTable(rows);
-    const totalHrs = rows.reduce((s, r) => s + r.hours, 0);
+    const distinct = k => Array.from(new Set(all.map(r => r[k]))).sort((a, b) => a.localeCompare(b));
+    const months = distinct('month'), people = distinct('person'), projects = distinct('project'), types = distinct('type'), revs = distinct('rev');
+    const view = anMode === 'month' ? anMonthTable() : anSummary();
+    const rows = all.filter(r => anPass(r, true));
+    const totalHrs = rows.reduce((s, r) => s + r.hours, 0), totalDw = rows.reduce((s, r) => s + r.dwgs, 0);
     const nPeople = new Set(rows.map(r => r.person)).size, nProjects = new Set(rows.map(r => r.project)).size;
+    const cost = anCostOn();
+    const costMonths = cost ? Array.from(new Set(anCost.rows.map(r => r.month))).sort() : [];
+    const sel = (id, label, opts, cur, allLabel) => `<label style="font-size:11.5px;color:var(--text-dim-on-ink);">${label} <select id="${id}" style="${anInputStyle}"><option value="">${allLabel}</option>${opts.map(([v, t]) => `<option value="${escAttr(v)}" ${cur === v ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('')}</select></label>`;
     const body = !all.length
-      ? `<div class="notif-empty">${isOwner() ? 'No data yet — press “Sync from Daily Reports” and choose the Team folder (T:\\Eng.Tarek-work status\\Daily Reports\\Architectural\\Team).' : 'The hours haven\'t been synced yet.'}</div>`
-      : `<div class="gm-chips" style="margin:0 0 12px;"><span class="dr-chip"><b>${fmtHrs(totalHrs)}</b> hours</span><span class="dr-chip"><b>${nProjects}</b> project${nProjects===1?'':'s'}</span><span class="dr-chip"><b>${nPeople}</b> ${nPeople===1?'person':'people'}</span></div>${view.html}`;
+      ? `<div class="notif-empty">${isOwner() ? 'No data yet — press “Sync from Daily Reports” and choose the Architectural folder (T:\\Eng.Tarek-work status\\Daily Reports\\Architectural — it holds Team and OLD).' : 'The hours haven\'t been synced yet.'}</div>`
+      : `<div class="gm-chips" style="margin:0 0 12px;"><span class="dr-chip"><b>${fmtHrs(totalHrs)}</b> hours</span><span class="dr-chip"><b>${totalDw > 0 ? fmtHrs(totalDw) : '—'}</b> drawings</span><span class="dr-chip"><b>${totalDw > 0 ? fmtRatio(totalHrs / totalDw) : '—'}</b> hours / drawing</span><span class="dr-chip"><b>${nProjects}</b> project${nProjects === 1 ? '' : 's'}</span><span class="dr-chip"><b>${nPeople}</b> ${nPeople === 1 ? 'person' : 'people'}</span></div>
+        ${anMode === 'month' ? `<div style="margin:0 0 10px;"><label style="font-size:11.5px;color:var(--text-dim-on-ink);">Show <select id="anMetric" style="${anInputStyle}">${Object.keys(AN_METRICS).filter(k => cost || !AN_METRICS[k].cost).map(k => `<option value="${k}" ${anMetric === k ? 'selected' : ''}>${AN_METRICS[k].label}</option>`).join('')}</select></label></div>` : ''}
+        ${view.html}`;
     el.innerHTML = `
       <div class="dash-card">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
           <h3 style="margin:0;">Analysis — hours per project</h3>
           <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
             ${isOwner() ? syncBtnsHtml('anSyncBtn', '⟳ Sync from Daily Reports', 'anChangeSrcBtn') : ''}
+            ${isOwner() ? syncBtnsHtml('anCostBtn', '💰 Sync cost', 'anCostSrcBtn', 'change salary file') : ''}
             <div class="gantt-toggle-group">
-              <button class="gantt-toggle-btn ${anMode==='project'?'active':''}" id="anModeProjectBtn">By project</button>
-              <button class="gantt-toggle-btn ${anMode==='month'?'active':''}" id="anModeMonthBtn">By month</button>
+              <button class="gantt-toggle-btn ${anMode === 'project' ? 'active' : ''}" id="anModeProjectBtn">By project</button>
+              <button class="gantt-toggle-btn ${anMode === 'type' ? 'active' : ''}" id="anModeTypeBtn">By type</button>
+              <button class="gantt-toggle-btn ${anMode === 'month' ? 'active' : ''}" id="anModeMonthBtn">By month</button>
             </div>
             ${all.length ? '<button type="button" class="ghost-btn" id="anCopyBtn" style="font-size:11.5px;padding:6px 12px;">Copy table</button>' : ''}
           </div>
         </div>
-        <div style="font-size:11px;color:var(--text-dim-on-ink);margin:10px 0 12px;">Read from every engineer's Daily Report workbook${anData.syncedAt ? ' · last synced ' + escapeHtml(fmtSyncedAt(anData.syncedAt)) : ''}.</div>
+        <div style="font-size:11px;color:var(--text-dim-on-ink);margin:10px 0 12px;">Read from every engineer's Daily Report workbook${anData.syncedAt ? ' · hours synced ' + escapeHtml(fmtSyncedAt(anData.syncedAt)) : ''}.${isOwner() ? (anCost ? ' Cost: each engineer\'s <b>gross</b> monthly salary (the latest salaries in the sheet, used for every month) spread over the hours they logged that month, for ' + (costMonths.length ? fmtMonthLabel(costMonths[0]) + ' – ' + fmtMonthLabel(costMonths[costMonths.length - 1]) : 'the synced months') + ' (completed months only; synced ' + escapeHtml(fmtSyncedAt(anCost.syncedAt)) + ').' : ' Press “Sync cost” to add salary-based cost.') : ''}${isOwner() && anFilters.person && anCost && anCost.rows.length ? ' <b>Cost is hidden while a person is selected.</b>' : ''}</div>
         ${all.length ? `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px;">
-          <label style="font-size:11.5px;color:var(--text-dim-on-ink);">From <select id="anFrom" style="${anInputStyle}"><option value="">Start</option>${months.map(m=>`<option value="${m}" ${anFilters.from===m?'selected':''}>${fmtMonthLabel(m)}</option>`).join('')}</select></label>
-          <label style="font-size:11.5px;color:var(--text-dim-on-ink);">To <select id="anTo" style="${anInputStyle}"><option value="">End</option>${months.map(m=>`<option value="${m}" ${anFilters.to===m?'selected':''}>${fmtMonthLabel(m)}</option>`).join('')}</select></label>
-          <label style="font-size:11.5px;color:var(--text-dim-on-ink);">Person <select id="anPerson" style="${anInputStyle}"><option value="">Everyone</option>${people.map(n=>`<option value="${escAttr(n)}" ${anFilters.person===n?'selected':''}>${escapeHtml(n)}</option>`).join('')}</select></label>
-          ${(anFilters.from || anFilters.to || anFilters.person) ? '<button type="button" class="gm-link" id="anClearBtn">clear filters</button>' : ''}
+          ${sel('anFrom', 'From', months.map(m => [m, fmtMonthLabel(m)]), anFilters.from, 'Start')}
+          ${sel('anTo', 'To', months.map(m => [m, fmtMonthLabel(m)]), anFilters.to, 'End')}
+          ${sel('anProject', 'Project', projects.map(p => [p, p]), anFilters.project, 'All projects')}
+          ${sel('anType', 'Type', types.map(t => [t, anTypeLabel(t)]), anFilters.type, 'All types (total)')}
+          ${sel('anRev', 'Revision', revs.map(v => [v, v]), anFilters.rev, 'All revisions')}
+          ${sel('anPerson', 'Person', people.map(n => [n, n]), anFilters.person, 'Everyone')}
+          ${Object.values(anFilters).some(Boolean) ? '<button type="button" class="gm-link" id="anClearBtn">clear filters</button>' : ''}
         </div>` : ''}
         ${body}
       </div>`;
@@ -3263,32 +3450,35 @@
   }
 
   function wireAnalysis(view){
-    const rerender = ()=>{ const y = window.scrollY; drawAnalysis(); window.scrollTo(0, y); };
+    const rerender = () => { const y = window.scrollY; drawAnalysis(); window.scrollTo(0, y); };
     const $ = id => document.getElementById(id);
-    $('anModeProjectBtn').addEventListener('click', ()=>{ anMode = 'project'; rerender(); });
-    $('anModeMonthBtn').addEventListener('click', ()=>{ anMode = 'month'; rerender(); });
-    [['anFrom', 'from'], ['anTo', 'to'], ['anPerson', 'person']].forEach(([id, k])=>{
-      const s = $(id); if(s) s.addEventListener('change', ()=>{ anFilters[k] = s.value; rerender(); });
+    [['anModeProjectBtn', 'project'], ['anModeTypeBtn', 'type'], ['anModeMonthBtn', 'month']].forEach(([id, m]) => {
+      $(id).addEventListener('click', () => { anMode = m; anOpen = new Set(); rerender(); });
     });
-    const clr = $('anClearBtn'); if(clr) clr.addEventListener('click', ()=>{ anFilters = {from: '', to: '', person: ''}; rerender(); });
-    document.querySelectorAll('#analysisView .an-row').forEach(tr=> tr.addEventListener('click', ()=>{
-      const p = tr.dataset.anProj;
-      if(anOpen.has(p)) anOpen.delete(p); else anOpen.add(p);
+    [['anFrom', 'from'], ['anTo', 'to'], ['anProject', 'project'], ['anType', 'type'], ['anRev', 'rev'], ['anPerson', 'person']].forEach(([id, k]) => {
+      const s = $(id); if(s) s.addEventListener('change', () => { anFilters[k] = s.value; rerender(); });
+    });
+    const metric = $('anMetric'); if(metric) metric.addEventListener('change', () => { anMetric = metric.value; rerender(); });
+    const clr = $('anClearBtn'); if(clr) clr.addEventListener('click', () => { anFilters = anBlankFilters(); rerender(); });
+    document.querySelectorAll('#analysisView .an-row').forEach(tr => tr.addEventListener('click', () => {
+      const k = tr.dataset.anKey;
+      if(anOpen.has(k)) anOpen.delete(k); else anOpen.add(k);
       rerender();
     }));
     const copy = $('anCopyBtn');
-    if(copy) copy.addEventListener('click', ()=>{
-      let lines;
-      if(anMode === 'month') lines = [['Project'].concat(view.months.map(fmtMonthLabel), ['Total']).join('\t')].concat(view.list.map(p => [p.project].concat(view.months.map(m => p.m[m] ? Math.round(p.m[m] * 100) / 100 : ''), [Math.round(p.total * 100) / 100]).join('\t')));
-      else lines = [['Project', 'Hours', 'Days (8h)', 'People', 'Drawings'].join('\t')].concat(view.list.map(p => [p.project, Math.round(p.hours * 100) / 100, Math.round(p.hours / 8 * 100) / 100, Object.keys(p.people).length, p.dwgs || ''].join('\t')));
-      const done = ()=>{ const t = copy.textContent; copy.textContent = 'Copied ✓'; setTimeout(()=>{ copy.textContent = t; }, 1500); };
-      if(navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(lines.join('\n')).then(done, ()=> alert('Couldn\'t copy.'));
+    if(copy) copy.addEventListener('click', () => {
+      const done = () => { const t = copy.textContent; copy.textContent = 'Copied ✓'; setTimeout(() => { copy.textContent = t; }, 1500); };
+      if(navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(view.tsv).then(done, () => alert('Couldn\'t copy.'));
       else alert('Copying isn\'t available in this browser.');
     });
     const sync = $('anSyncBtn'), change = $('anChangeSrcBtn');
     const go = force => runSync(sync, async setLabel => { await syncHours(setLabel, force); await renderAnalysisTab(true); });
-    if(sync) sync.addEventListener('click', ()=> go(false));
-    if(change) change.addEventListener('click', ()=> go(true));
+    if(sync) sync.addEventListener('click', () => go(false));
+    if(change) change.addEventListener('click', () => go(true));
+    const cBtn = $('anCostBtn'), cChange = $('anCostSrcBtn');
+    const goCost = force => runSync(cBtn, async setLabel => { await syncCost(setLabel, force); await renderAnalysisTab(true); });
+    if(cBtn) cBtn.addEventListener('click', () => goCost(false));
+    if(cChange) cChange.addEventListener('click', () => goCost(true));
   }
 
   function wireLogInteractions(){
