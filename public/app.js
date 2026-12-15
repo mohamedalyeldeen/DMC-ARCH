@@ -2899,7 +2899,12 @@
         try{
           let perm = await saved.queryPermission({mode: 'read'});
           if(perm !== 'granted') perm = await saved.requestPermission({mode: 'read'});
-          if(perm === 'granted') return saved;
+          if(perm === 'granted'){
+            // The remembered file / folder may have been moved, renamed or its drive disconnected since:
+            // check it still opens, otherwise fall through and ask for it again.
+            if(saved.kind === 'file') await saved.getFile(); else await saved.entries().next();
+            return saved;
+          }
         }catch(e){}
       }
     }
@@ -2914,7 +2919,11 @@
     const old = btn.textContent;
     btn.disabled = true;
     try{ await fn(msg=>{ btn.textContent = msg; }); }
-    catch(e){ if(!(e && e.name === 'AbortError')) alert((e && e.message) || String(e)); }
+    catch(e){
+      if(e && e.name === 'AbortError') return;
+      if(e && e.name === 'NotFoundError') alert('A file or folder this Sync needs could not be found (it was moved, renamed or deleted, or its drive is not connected).\n\nPress "change source" / "change salary file" next to the button and pick it again.');
+      else alert((e && e.message) || String(e));
+    }
     finally{ btn.disabled = false; btn.textContent = old; }
   }
   const xlNorm = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
