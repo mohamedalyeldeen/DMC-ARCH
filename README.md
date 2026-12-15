@@ -593,7 +593,7 @@ being lumped under "Team member."
 
 A hidden **Evaluation** tab for one-to-one meetings: what each team member did, mixed from four sources.
 
-- **Productivity** — `D:\Production\DME.xlsx`, sheet `Production` (sheets x factor x difficulty = Score, per person / month / project / type / revision; plus reviews done from `Checked by` + `Rev. Score`). Matches the DME "Incentive score" pivot.
+- **Productivity** — `D:\Production\DME.xlsx`, sheet `Production` (sheets x factor x difficulty = Score, per person / month / project / type / revision; plus sheets reviewed from `Checked by`). Matches the DME "Incentive score" pivot.
 - **Attendance** — `D:\Evaluation\<year>\Attendence.xlsx` (required / actual days and hours, overtime, day off, medical per month).
 - **Incident report** — `D:\Evaluation\<year>\Incident report.xlsx` (the notes written about each person).
 - **Dashboard** — `D:\Production\Dashboard.xlsx` has no names in it, so its Project Progress totals are shown as team-level context at the top.
