@@ -3134,8 +3134,17 @@
     if(extraChanged) await idbSet('extraSalaries', extra);
     const tot = {};
     rows.forEach(r => { const k = r.person + '|' + r.month; tot[k] = (tot[k] || 0) + r.hours; });
-    const by = {}, missing = new Set(), months = new Set();
-    let cost = 0;
+    // The owner's own monthly salary is loaded onto production cost too (the owner has no hours in the
+    // daily reports, so each month's salary is spread over that month's logged hours, like everyone else's).
+    // Asked once and kept only in this browser; "change salary file" asks again.
+    let ownerSal = await idbGet('ownerSalary');
+    if(!(ownerSal >= 0) || forcePick){
+      const ans = prompt('Your own gross monthly salary, to be loaded onto the production cost (leave empty for none):', ownerSal > 0 ? String(ownerSal) : '');
+      if(ans !== null){ const n = parseFloat(String(ans).replace(/,/g, '')); ownerSal = n > 0 ? n : 0; await idbSet('ownerSalary', ownerSal); }
+    }
+    if(!(ownerSal > 0)) ownerSal = 0;
+    const by = {}, missing = new Set(), months = new Set(), monthHours = {};
+    let cost = 0, ownerCost = 0;
     rows.forEach(r => {
       if(r.month < '2026-01' || r.month >= cur || !(r.hours > 0)) return;
       const b = sal[r.person] ? sal[r.person].blocks[0] : null;
@@ -3144,14 +3153,15 @@
       const k = [r.month, r.project, r.type, r.rev].join('|').toLowerCase();
       const o = by[k] = by[k] || {month: r.month, project: r.project, type: r.type, rev: r.rev, cost: 0, hours: 0, dwgs: 0};
       o.cost += c; o.hours += r.hours; o.dwgs += r.dwgs;
-      cost += c; months.add(r.month);
+      cost += c; months.add(r.month); monthHours[r.month] = (monthHours[r.month] || 0) + r.hours;
     });
+    if(ownerSal > 0) Object.values(by).forEach(o => { const s = ownerSal * o.hours / monthHours[o.month]; o.cost += s; ownerCost += s; });
     const out = Object.values(by);
     if(!out.length) throw new Error('No cost could be calculated (no matching salaries for the completed months of 2026).' + (missing.size ? '\n\nNo salary found for: ' + Array.from(missing).join(', ') : ''));
     setLabel('Uploading…');
     const res = await api('POST', '/api/sync/costs', {rows: out});
     const ms = Array.from(months).sort();
-    alert('Cost synced for ' + ms[0] + ' → ' + ms[ms.length - 1] + ' (' + res.saved + ' rows).\nUsing the ' + fmtMonthLabel(salaries.latest) + ' salaries (gross) for every month.\nTotal engineering cost in that period: ' + Math.round(cost).toLocaleString('en-US') + '\n(The current month is left out until it ends.)'
+    alert('Cost synced for ' + ms[0] + ' → ' + ms[ms.length - 1] + ' (' + res.saved + ' rows).\nUsing the ' + fmtMonthLabel(salaries.latest) + ' salaries (gross) for every month.\nEngineering salaries in that period: ' + Math.round(cost).toLocaleString('en-US') + (ownerSal > 0 ? '\nPlus your own salary loaded on top: ' + Math.round(ownerCost).toLocaleString('en-US') + '\nTotal production cost: ' + Math.round(cost + ownerCost).toLocaleString('en-US') : '\nYour own salary was not added.') + '\n(The current month is left out until it ends.)'
       + (missing.size ? '\n\nNo salary found for: ' + Array.from(missing).join(', ') + '\nTheir hours are not included in the cost.' : '')
       + (skipped.length ? '\n\nSkipped files:\n' + skipped.join('\n') : ''));
   }
@@ -3464,7 +3474,7 @@
             ${all.length ? '<button type="button" class="ghost-btn" id="anCopyBtn" style="font-size:11.5px;padding:6px 12px;">Copy table</button>' : ''}
           </div>
         </div>
-        <div style="font-size:11px;color:var(--text-dim-on-ink);margin:10px 0 12px;">Read from every engineer's Daily Report workbook${anData.syncedAt ? ' · hours synced ' + escapeHtml(fmtSyncedAt(anData.syncedAt)) : ''}.${isOwner() ? (anCost ? ' Cost: each engineer\'s <b>gross</b> monthly salary (the latest salaries in the sheet, used for every month) spread over the hours they logged that month, for ' + (costMonths.length ? fmtMonthLabel(costMonths[0]) + ' – ' + fmtMonthLabel(costMonths[costMonths.length - 1]) : 'the synced months') + ' (completed months only; synced ' + escapeHtml(fmtSyncedAt(anCost.syncedAt)) + ').' : ' Press “Sync cost” to add salary-based cost.') : ''}${isOwner() && anFilters.person && anCost && anCost.rows.length ? ' <b>Cost is hidden while a person is selected.</b>' : ''}</div>
+        <div style="font-size:11px;color:var(--text-dim-on-ink);margin:10px 0 12px;">Read from every engineer's Daily Report workbook${anData.syncedAt ? ' · hours synced ' + escapeHtml(fmtSyncedAt(anData.syncedAt)) : ''}.${isOwner() ? (anCost ? ' Cost: each engineer\'s <b>gross</b> monthly salary (the latest salaries in the sheet, used for every month) spread over the hours they logged that month' + ', plus your own salary if you entered it when syncing (also spread over the same hours)' + ', for ' + (costMonths.length ? fmtMonthLabel(costMonths[0]) + ' – ' + fmtMonthLabel(costMonths[costMonths.length - 1]) : 'the synced months') + ' (completed months only; synced ' + escapeHtml(fmtSyncedAt(anCost.syncedAt)) + ').' : ' Press “Sync cost” to add salary-based cost.') : ''}${isOwner() && anFilters.person && anCost && anCost.rows.length ? ' <b>Cost is hidden while a person is selected.</b>' : ''}</div>
         ${all.length ? `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px;">
           ${sel('anFrom', 'From', months.map(m => [m, fmtMonthLabel(m)]), anFilters.from, 'Start')}
           ${sel('anTo', 'To', months.map(m => [m, fmtMonthLabel(m)]), anFilters.to, 'End')}
