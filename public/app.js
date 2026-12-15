@@ -3594,7 +3594,7 @@
       out.push({person, month, role: 'drew', project, doc, rev, sheets, score: xlNum(r[c['score']]), count: 1, wdwgs: evWeighted(doc, fmt, rev, sheets)});
       const checker = c['checked by'] >= 0 ? evCanon(r[c['checked by']], unmatched) : '';
       const rs = c['rev. score'] >= 0 ? xlNum(r[c['rev. score']]) : 0;
-      if(checker) out.push({person: checker, month, role: 'checked', project, doc, rev, sheets, score: rs, count: 1});
+      if(checker && /^sd$/i.test(doc) && /^rev\.? ?0$/i.test(rev)) out.push({person: checker, month, role: 'checked', project, doc, rev, sheets, score: rs, count: 1});
     }
     return out;
   }
@@ -3787,7 +3787,7 @@
         <td>${p.notes.length ? '<b>' + p.notes.length + '</b>' : '–'}</td></tr>`;
     }).join('');
     return list.length ? `<div style="overflow-x:auto;"><table class="dash-table"><thead><tr><th>Person</th><th>Attendance</th><th>Overtime h</th><th>Day off</th><th>Medical</th><th>Score</th><th></th><th>Sheets</th><th>Prod. rate / day</th><th>Rework</th><th>Reviewed sheets</th><th>Notes</th></tr></thead><tbody>${body}</tbody></table></div>
-      <div class="dr-hint" style="margin-top:8px;">Click a person to see their month-by-month attendance and productivity, the projects they worked on, and the notes written about them. <b>Attendance</b> = actual ÷ required hours. <b>Overtime</b> is actual minus required hours (negative = short). <b>Score</b> and <b>Sheets</b> are what they drew (DME "Production": sheets × factor × difficulty); <b>Reviewed sheets</b> = sheets they checked as "Checked by" (any type, any revision). <b>Prod. rate / day</b> = weighted drawings (REV.0 only: SD BIM ×2.5, SD CAD ×1, RFP / QS ×1, Clean Copy ×0.5) ÷ days attended, like DME's "Rate" (target ${EV_TARGET_RATE}). <b>Rework</b> = sheets drawn on Rev.1 or later ÷ all sheets drawn.</div>`
+      <div class="dr-hint" style="margin-top:8px;">Click a person to see their month-by-month attendance and productivity, the projects they worked on, and the notes written about them. <b>Attendance</b> = actual ÷ required hours. <b>Overtime</b> is actual minus required hours (negative = short). <b>Score</b> and <b>Sheets</b> are what they drew (DME "Production": sheets × factor × difficulty); <b>Reviewed sheets</b> = SD sheets on Rev.0 they checked ("Checked by"). <b>Prod. rate / day</b> = weighted drawings (REV.0 only: SD BIM ×2.5, SD CAD ×1, RFP / QS ×1, Clean Copy ×0.5) ÷ days attended, like DME's "Rate" (target ${EV_TARGET_RATE}). <b>Rework</b> = sheets drawn on Rev.1 or later ÷ all sheets drawn.</div>`
       : '<div class="notif-empty">Nobody matches these filters.</div>';
   }
 
