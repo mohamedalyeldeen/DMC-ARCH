@@ -3166,7 +3166,14 @@
     });
     if(ownerSal > 0) Object.values(by).forEach(o => { const s = ownerSal * o.hours / monthHours[o.month]; o.cost += s; ownerCost += s; });
     const out = Object.values(by);
-    if(!out.length) throw new Error('No cost could be calculated (no matching salaries for the completed months of 2026).' + (missing.size ? '\n\nNo salary found for: ' + Array.from(missing).join(', ') : ''));
+    if(!out.length){
+      const ms = Array.from(new Set(rows.map(r => r.month))).sort();
+      throw new Error('No cost could be calculated for the completed months of 2026.\n\nFolder read: "' + dir.name + '"\nSummary rows read from the daily reports: ' + rows.length + (ms.length ? ' (months ' + ms[0] + ' → ' + ms[ms.length - 1] + ')' : '')
+        + '\nPeople found: ' + (persons.length ? persons.join(', ') : 'none')
+        + (missing.size ? '\n\nNo salary found for: ' + Array.from(missing).join(', ') : '')
+        + (skipped.length ? '\n\nSkipped files:\n' + skipped.join('\n') : '')
+        + (!rows.length ? '\n\nNo hours were read — press "change source" next to ⟳ Sync from Daily Reports and pick the "Architectural" folder (the one that contains Team and OLD), then run Sync cost again.' : ''));
+    }
     setLabel('Uploading…');
     const res = await api('POST', '/api/sync/costs', {rows: out});
     const ms = Array.from(months).sort();
