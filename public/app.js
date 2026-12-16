@@ -3113,6 +3113,10 @@
     return same.length === 1 && peopleWithFirst.length === 1 ? same[0] : null;
   }
 
+  // Paid months with no daily-report hours (paid maternity leave): Yasmin Ibrahim is counted as having
+  // worked Jan → Sep 2026 (9 months); Jun → Sep have no hours, so her salary is charged to Engineering Building.
+  const COST_COVER = {'Yasmin Ibrahim': {from: '2026-01', to: '2026-09'}};
+  const nextMonth = m => { let y = +m.slice(0, 4), mo = +m.slice(5, 7) + 1; if(mo > 12){ y++; mo = 1; } return y + '-' + String(mo).padStart(2, '0'); };
   // Engineering cost = each engineer's gross monthly salary spread over the hours they logged
   // that month (so a month's payroll is fully assigned to the projects/types they worked on).
   // Only completed months of 2026 are costed. Uploads the SUMMED result only — no names, no salaries.
@@ -3165,6 +3169,21 @@
       cost += c; months.add(r.month); monthHours[r.month] = (monthHours[r.month] || 0) + r.hours;
     });
     if(ownerSal > 0) Object.values(by).forEach(o => { const s = ownerSal * o.hours / monthHours[o.month]; o.cost += s; ownerCost += s; });
+    // Months that are paid but have no logged hours (paid leave): the monthly salary is charged to
+    // Engineering Building in every month of the range that has no hours for that person. Added after the
+    // owner's salary is spread, so it adds cost only (no hours, no drawings).
+    const covered = [];
+    Object.keys(COST_COVER).forEach(person => {
+      const b = sal[person] ? sal[person].blocks[0] : null;
+      if(!b) return;
+      const c = COST_COVER[person];
+      for(let m = c.from; m <= c.to; m = nextMonth(m)){
+        if(m < '2026-01' || m >= cur || tot[person + '|' + m] > 0) continue;
+        const k = [m, 'Engineering Building', '', ''].join('|').toLowerCase();
+        const o = by[k] = by[k] || {month: m, project: 'Engineering Building', type: '', rev: '', cost: 0, hours: 0, dwgs: 0};
+        o.cost += b.gross; cost += b.gross; months.add(m); covered.push(person + ' ' + m);
+      }
+    });
     const out = Object.values(by);
     if(!out.length){
       const ms = Array.from(new Set(rows.map(r => r.month))).sort();
@@ -3178,6 +3197,7 @@
     const res = await api('POST', '/api/sync/costs', {rows: out});
     const ms = Array.from(months).sort();
     alert('Cost synced for ' + ms[0] + ' → ' + ms[ms.length - 1] + ' (' + res.saved + ' rows).\nUsing the ' + fmtMonthLabel(salaries.latest) + ' salaries (gross) for every month.\nEngineering salaries in that period: ' + Math.round(cost).toLocaleString('en-US') + (ownerSal > 0 ? '\nPlus your own salary loaded on top: ' + Math.round(ownerCost).toLocaleString('en-US') + '\nTotal production cost: ' + Math.round(cost + ownerCost).toLocaleString('en-US') : '\nYour own salary was not added.') + '\n(The current month is left out until it ends.)'
+      + (covered.length ? '\n\nPaid months with no hours, charged to Engineering Building: ' + covered.join(', ') : '')
       + (missing.size ? '\n\nNo salary found for: ' + Array.from(missing).join(', ') + '\nTheir hours are not included in the cost.' : '')
       + (skipped.length ? '\n\nSkipped files:\n' + skipped.join('\n') : ''));
   }
