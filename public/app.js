@@ -3374,7 +3374,7 @@
     try{
       const [d, c] = await Promise.all([
         api('GET', '/api/hours'),
-        isOwner() ? api('GET', '/api/costs').catch(() => null) : Promise.resolve(null)
+        (isOwner() || isViewer()) ? api('GET', '/api/costs').catch(() => null) : Promise.resolve(null)
       ]);
       const changed = !anLoaded || d.syncedAt !== anData.syncedAt || (c && c.syncedAt) !== (anCost && anCost.syncedAt);
       anData = {rows: anGroupRows(d.rows), syncedAt: d.syncedAt || ''}; anCost = c ? Object.assign({}, c, {rows: anGroupRows(c.rows)}) : null; anLoaded = true; anFetchedAt = Date.now();
@@ -3386,7 +3386,7 @@
 
   // Cost is only shown to the owner, only when synced, and not when filtering to one person
   // (the cost data carries no names).
-  const anCostOn = () => isOwner() && !!anCost && !!anCost.rows.length && !anFilters.person;
+  const anCostOn = () => (isOwner() || isViewer()) && !!anCost && !!anCost.rows.length && !anFilters.person;
   function anPass(r, withPerson){
     const f = anFilters;
     return (!f.from || r.month >= f.from) && (!f.to || r.month <= f.to) && (!f.project || r.project === f.project)
@@ -3413,13 +3413,14 @@
     const total = groups.reduce((s, p) => s + p.hours, 0);
     const max = groups.length ? Math.max.apply(null, groups.map(g => g.hours)) : 0;
     const tot = groups.reduce((t, g) => { t.hours += g.hours; t.dwgs += g.dwgs; t.cost += g.cost; t.cHours += g.cHours; t.cDwgs += g.cDwgs; return t; }, {hours: 0, dwgs: 0, cost: 0, cHours: 0, cDwgs: 0});
-    const costCells = o => cost ? `<td>${o.cHours || o.cost ? fmtMoney(o.cost) : '—'}</td><td>${fmtRatio(anCpd(o))}</td>` : '';
-    const head = [byType ? 'Type' : 'Project', 'Hours', '% of total', '', 'Weighted drawings', 'Hours / drawing'].concat(cost ? ['Cost', 'Cost / drawing'] : [], byType ? [] : ['People']);
+    // The viewer sees Cost / drawing only; the absolute Cost column stays owner-only.
+    const costCells = o => cost ? (isOwner() ? `<td>${o.cHours || o.cost ? fmtMoney(o.cost) : '—'}</td>` : '') + `<td>${fmtRatio(anCpd(o))}</td>` : '';
+    const head = [byType ? 'Type' : 'Project', 'Hours', '% of total', '', 'Weighted drawings', 'Hours / drawing'].concat(cost ? (isOwner() ? ['Cost', 'Cost / drawing'] : ['Cost / drawing']) : [], byType ? [] : ['People']);
     const tsv = [head.filter(h => h).join('\t')];
     const body = groups.map(g => {
       const open = anOpen.has(g.key);
       const label = byType ? anTypeLabel(g.key) : g.key;
-      tsv.push([label, round2(g.hours), total > 0 ? Math.round(g.hours / total * 100) + '%' : '', g.dwgs || '', fmtRatioRaw(anHpd(g))].concat(cost ? [Math.round(g.cost), fmtRatioRaw(anCpd(g))] : [], byType ? [] : [Object.keys(g.people).length]).join('\t'));
+      tsv.push([label, round2(g.hours), total > 0 ? Math.round(g.hours / total * 100) + '%' : '', g.dwgs || '', fmtRatioRaw(anHpd(g))].concat(cost ? (isOwner() ? [Math.round(g.cost), fmtRatioRaw(anCpd(g))] : [fmtRatioRaw(anCpd(g))]) : [], byType ? [] : [Object.keys(g.people).length]).join('\t'));
       let html = `<tr class="an-row" data-an-key="${escAttr(g.key)}" style="cursor:pointer;">
         <td>${open ? '▾' : '▸'} <b>${escapeHtml(label)}</b></td>
         <td><b>${fmtHrs(g.hours)}</b></td>
@@ -3433,14 +3434,14 @@
           });
         }else{
           Object.keys(g.people).sort((a, b) => g.people[b] - g.people[a]).forEach(n => {
-            html += `<tr style="background:var(--ink);"><td style="padding-left:28px;color:var(--text-dim-on-ink);">${escapeHtml(n)}</td><td>${fmtHrs(g.people[n])}</td><td>${g.hours > 0 ? Math.round(g.people[n] / g.hours * 100) : 0}%</td><td></td><td></td><td></td>${cost ? '<td></td><td></td>' : ''}<td></td></tr>`;
+            html += `<tr style="background:var(--ink);"><td style="padding-left:28px;color:var(--text-dim-on-ink);">${escapeHtml(n)}</td><td>${fmtHrs(g.people[n])}</td><td>${g.hours > 0 ? Math.round(g.people[n] / g.hours * 100) : 0}%</td><td></td><td></td><td></td>${cost ? (isOwner() ? '<td></td><td></td>' : '<td></td>') : ''}<td></td></tr>`;
           });
         }
       }
       return html;
     }).join('');
     const totalRow = `<tr style="font-weight:700;"><td>Total</td><td>${fmtHrs(tot.hours)}</td><td></td><td></td><td>${fmtDwgs(tot.dwgs)}</td><td>${fmtRatio(anHpd(tot))}</td>${costCells(tot)}${byType ? '' : '<td></td>'}</tr>`;
-    tsv.push(['Total', round2(tot.hours), '', tot.dwgs || '', fmtRatioRaw(anHpd(tot))].concat(cost ? [Math.round(tot.cost), fmtRatioRaw(anCpd(tot))] : [], byType ? [] : ['']).join('\t'));
+    tsv.push(['Total', round2(tot.hours), '', tot.dwgs || '', fmtRatioRaw(anHpd(tot))].concat(cost ? (isOwner() ? [Math.round(tot.cost), fmtRatioRaw(anCpd(tot))] : [fmtRatioRaw(anCpd(tot))]) : [], byType ? [] : ['']).join('\t'));
     return {
       tsv: tsv.join('\n'),
       html: groups.length ? `<div style="overflow-x:auto;"><table class="dash-table"><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${body}${totalRow}</tbody></table></div>
@@ -3460,7 +3461,7 @@
   };
   function anMonthTable(){
     const cost = anCostOn();
-    if(!cost && AN_METRICS[anMetric].cost) anMetric = 'hours';
+    if((!cost || (!isOwner() && anMetric === 'cost')) && AN_METRICS[anMetric].cost) anMetric = 'hours';
     const M = AN_METRICS[anMetric];
     const cells = anGroup(r => r.project + '\u0001' + r.month);
     const byProj = anGroup(r => r.project), byMonth = anGroup(r => r.month);
@@ -3493,7 +3494,7 @@
     const body = !all.length
       ? `<div class="notif-empty">${isOwner() ? 'No data yet — press “Sync from Daily Reports” and choose the Architectural folder (T:\\Eng.Tarek-work status\\Daily Reports\\Architectural — it holds Team and OLD).' : 'The hours haven\'t been synced yet.'}</div>`
       : `<div class="gm-chips" style="margin:0 0 12px;"><span class="dr-chip"><b>${fmtHrs(totalHrs)}</b> hours</span><span class="dr-chip"><b>${totalDw > 0 ? fmtHrs(totalDw) : '—'}</b> weighted drawings</span><span class="dr-chip"><b>${totalDw > 0 ? fmtRatio(totalHrs / totalDw) : '—'}</b> hours / drawing</span><span class="dr-chip"><b>${nProjects}</b> project${nProjects === 1 ? '' : 's'}</span><span class="dr-chip"><b>${nPeople}</b> ${nPeople === 1 ? 'person' : 'people'}</span></div>
-        ${anMode === 'month' ? `<div style="margin:0 0 10px;"><label style="font-size:11.5px;color:var(--text-dim-on-ink);">Show <select id="anMetric" style="${anInputStyle}">${Object.keys(AN_METRICS).filter(k => cost || !AN_METRICS[k].cost).map(k => `<option value="${k}" ${anMetric === k ? 'selected' : ''}>${AN_METRICS[k].label}</option>`).join('')}</select></label></div>` : ''}
+        ${anMode === 'month' ? `<div style="margin:0 0 10px;"><label style="font-size:11.5px;color:var(--text-dim-on-ink);">Show <select id="anMetric" style="${anInputStyle}">${Object.keys(AN_METRICS).filter(k => (cost && (isOwner() || k !== 'cost')) || !AN_METRICS[k].cost).map(k => `<option value="${k}" ${anMetric === k ? 'selected' : ''}>${AN_METRICS[k].label}</option>`).join('')}</select></label></div>` : ''}
         ${view.html}`;
     el.innerHTML = `
       <div class="dash-card">
@@ -3510,7 +3511,7 @@
             ${all.length ? '<button type="button" class="ghost-btn" id="anCopyBtn" style="font-size:11.5px;padding:6px 12px;">Copy table</button>' : ''}
           </div>
         </div>
-        <div style="font-size:11px;color:var(--text-dim-on-ink);margin:10px 0 12px;">Read from every engineer's Daily Report workbook${anData.syncedAt ? ' · hours synced ' + escapeHtml(fmtSyncedAt(anData.syncedAt)) : ''}.${isOwner() ? (anCost ? ' Cost: each engineer\'s <b>gross</b> monthly salary (the latest salaries in the sheet, used for every month) spread over the hours they logged that month' + ', plus your own salary if you entered it when syncing (also spread over the same hours)' + ', for ' + (costMonths.length ? fmtMonthLabel(costMonths[0]) + ' – ' + fmtMonthLabel(costMonths[costMonths.length - 1]) : 'the synced months') + ' (completed months only; synced ' + escapeHtml(fmtSyncedAt(anCost.syncedAt)) + ').' : ' Press “Sync cost” to add salary-based cost.') : ''}${isOwner() && anFilters.person && anCost && anCost.rows.length ? ' <b>Cost is hidden while a person is selected.</b>' : ''}</div>
+        <div style="font-size:11px;color:var(--text-dim-on-ink);margin:10px 0 12px;">Read from every engineer's Daily Report workbook${anData.syncedAt ? ' · hours synced ' + escapeHtml(fmtSyncedAt(anData.syncedAt)) : ''}.${isOwner() ? (anCost ? ' Cost: each engineer\'s <b>gross</b> monthly salary (the latest salaries in the sheet, used for every month) spread over the hours they logged that month' + ', plus your own salary if you entered it when syncing (also spread over the same hours)' + ', for ' + (costMonths.length ? fmtMonthLabel(costMonths[0]) + ' – ' + fmtMonthLabel(costMonths[costMonths.length - 1]) : 'the synced months') + ' (completed months only; synced ' + escapeHtml(fmtSyncedAt(anCost.syncedAt)) + ').' : ' Press “Sync cost” to add salary-based cost.') : (anCost ? ' Cost / drawing = the team\'s salary cost ÷ weighted drawings, for ' + (costMonths.length ? fmtMonthLabel(costMonths[0]) + ' – ' + fmtMonthLabel(costMonths[costMonths.length - 1]) : 'the synced months') + ' (completed months only; synced ' + escapeHtml(fmtSyncedAt(anCost.syncedAt)) + ').' : '')}${(isOwner() || isViewer()) && anFilters.person && anCost && anCost.rows.length ? ' <b>Cost is hidden while a person is selected.</b>' : ''}</div>
         ${all.length ? `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px;">
           ${sel('anFrom', 'From', months.map(m => [m, fmtMonthLabel(m)]), anFilters.from, 'Start')}
           ${sel('anTo', 'To', months.map(m => [m, fmtMonthLabel(m)]), anFilters.to, 'End')}

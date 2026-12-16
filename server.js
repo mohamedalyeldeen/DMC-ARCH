@@ -553,8 +553,10 @@ app.post('/api/sync/hours', requireAuth, requireOwner, async (req, res) => {
 // browser from the salary workbook (gross salaries) and the daily-report hours.
 // Only the summed result is uploaded — no names, no individual salaries — and
 // ONLY the owner can read or write it.
-app.get('/api/costs', requireAuth, requireOwner, async (req, res) => {
+// Readable by the owner and viewers (viewers see Cost / drawing in Analysis); only the owner can write.
+app.get('/api/costs', requireAuth, async (req, res) => {
   try {
+    if (req.user.role !== 'owner' && !req.user.isViewer) throw new Error('FORBIDDEN');
     const rows = await readTab('CostSync').catch(() => []);
     res.set('Cache-Control', 'no-store');
     res.json({ rows: rows.map(r => ({ month: r.month, project: r.project, type: r.type || '(No type)', rev: r.rev || '(No rev)', cost: r.cost, hours: r.hours, dwgs: r.dwgs })), syncedAt: rows.length ? rows[0].syncedAt : '' });
