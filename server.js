@@ -889,6 +889,46 @@ app.get('/api/games/standings', requireAuth, async (req, res) => {
   } catch (e) { sendErr(res, e); }
 });
 
+// "Question of the day" shown in a pop-up when someone signs in: one question WITH its answer from a game
+// that is already closed (closing is when the answers are revealed to the people who played), so everyone
+// can learn from it. Never a question that also appears in a draft / open game (a duplicated game re-uses
+// its questions), so a re-run can't be spoiled. A question this person got wrong is preferred, and their own
+// answer comes back too. Declared before '/api/games/:id'. Viewers are excluded from games entirely.
+app.get('/api/games/tip', requireAuth, async (req, res) => {
+  try {
+    if (req.user.isViewer) throw new Error('FORBIDDEN');
+    const [games, plays] = await Promise.all([gamesReader.get(), gamePlaysReader.get()]);
+    const norm = t => String(t == null ? '' : t).replace(/\s+/g, ' ').trim().toLowerCase();
+    const live = new Set();
+    games.filter(g => g.status !== 'closed').forEach(g => (g.questions || []).forEach(q => live.add(norm(q.text))));
+    const mine = {};
+    plays.filter(p => p.userId === req.user.id && p.finishedAt).forEach(p => { mine[p.gameId] = p; });
+    const pool = [];
+    games.filter(g => g.status === 'closed').forEach(g => (g.questions || []).forEach(q => {
+      if (live.has(norm(q.text))) return;
+      const p = mine[g.id];
+      let you = null, wrong = false;
+      if (p) {
+        const a = (p.answers || []).find(x => x.q === q.id) || {};
+        const points = q.type === 'mc' ? (a.c === q.correct ? 1 : 0) : (p.grades || {})[q.id];
+        you = { choice: a.c, text: a.t, missed: !!a.missed, points };
+        wrong = points === 0;
+      }
+      pool.push({ gameTitle: g.title, wrong, you, q });
+    }));
+    res.set('Cache-Control', 'no-store');
+    if (!pool.length) return res.json({ tip: null });
+    const exclude = String(req.query.exclude || '');
+    let cand = pool.filter(x => x.q.id !== exclude);
+    if (!cand.length) cand = pool;
+    const wrongOnes = cand.filter(x => x.wrong);
+    const from = wrongOnes.length ? wrongOnes : cand;
+    const pick = from[Math.floor(Math.random() * from.length)];
+    const q = pick.q;
+    res.json({ tip: { gameTitle: pick.gameTitle, question: { id: q.id, type: q.type, text: q.text, options: q.options, correct: q.correct, modelAnswer: q.answer }, you: pick.you } });
+  } catch (e) { sendErr(res, e); }
+});
+
 app.get('/api/games/:id', requireAuth, async (req, res) => {
   try {
     if (req.user.isViewer) throw new Error('FORBIDDEN');

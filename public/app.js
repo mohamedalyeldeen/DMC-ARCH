@@ -206,6 +206,50 @@
     playViewEnter();
     lastStatePollAt = Date.now();
     pollTimer = setInterval(statePollTick, STATE_POLL_MS);
+    showGameTip(); // not awaited: a pop-up that must never hold up sign-in
+  }
+
+  // Every sign-in: a pop-up with one question (and its answer) from a finished Technical Game, so people
+  // learn from it — see GET /api/games/tip. Prefers a question this person got wrong and shows what they
+  // answered. Any problem (no closed games, a viewer, offline) just means no pop-up.
+  async function showGameTip(){
+    try{
+      if(!session || isViewer()) return;
+      let last = '';
+      try{ last = localStorage.getItem('click-last-tip') || ''; }catch(e){}
+      const d = await api('GET', '/api/games/tip?exclude=' + encodeURIComponent(last));
+      const t = d && d.tip;
+      if(!t || !session) return;
+      try{ localStorage.setItem('click-last-tip', t.question.id); }catch(e){}
+      const q = t.question, y = t.you;
+      let body = '';
+      if(q.type === 'mc'){
+        body = (q.options || []).map((o, i) => {
+          const right = i === q.correct, mineWrong = y && i === y.choice && !right;
+          return `<div class="gt-opt ${right ? 'gt-correct' : ''} ${mineWrong ? 'gt-wrong' : ''}">${right ? '✓' : (mineWrong ? '✗' : '&nbsp;')} <span dir="auto">${escapeHtml(o)}</span>${y && i === y.choice ? ' <span class="gt-you">← your answer</span>' : ''}</div>`;
+        }).join('');
+        if(y && y.choice == null) body += `<div class="gt-note">${y.missed ? 'You ran out of time on this one.' : 'You didn\'t answer this one.'}</div>`;
+      }else{
+        if(y) body += `<div class="gt-note">Your answer: <span dir="auto">${y.text ? escapeHtml(y.text) : (y.missed ? '(ran out of time)' : '(none)')}</span></div>`;
+        body += `<div class="gt-opt gt-correct"><b>Answer:</b> <span dir="auto">${q.modelAnswer ? escapeHtml(q.modelAnswer) : '(no model answer was written)'}</span></div>`;
+      }
+      const verdict = !y ? '' : (y.points === 0 ? '<div class="gt-verdict gt-v-wrong">You missed this one — here\'s the answer.</div>' : (y.points > 0 ? '<div class="gt-verdict gt-v-ok">You got this one right.</div>' : ''));
+      const ov = document.createElement('div');
+      ov.className = 'modal-overlay open';
+      ov.innerHTML = `<div class="modal gt-modal" role="dialog" aria-label="Question from The Technical Games">
+        <div class="gt-kicker">🎮 From The Technical Games · ${escapeHtml(t.gameTitle)}</div>
+        <h3 dir="auto" style="margin:4px 0 14px;">${escapeHtml(q.text)}</h3>
+        ${body}${verdict}
+        <div class="modal-actions" style="justify-content:flex-end;"><button type="button" class="primary-btn" id="gtCloseBtn">Got it</button></div>
+      </div>`;
+      const close = () => { ov.remove(); document.removeEventListener('keydown', onKey); };
+      const onKey = e => { if(e.key === 'Escape') close(); };
+      document.addEventListener('keydown', onKey);
+      ov.addEventListener('click', e => { if(e.target === ov) close(); });
+      document.body.appendChild(ov);
+      ov.querySelector('#gtCloseBtn').addEventListener('click', close);
+      ov.querySelector('#gtCloseBtn').focus();
+    }catch(e){}
   }
 
   // Background refresh of the board. Every open tab used to hit /api/state
