@@ -105,6 +105,8 @@ const checklistTemplatesReader = makeCachedReader(async () => {
       map[tt][item] = map[tt][item].sort((a, b) => (a.order || 0) - (b.order || 0)).map(r => r.text);
     });
   });
+  // Clean Copy offers the same items as SD until it gets rows of its own.
+  if (!map['Clean Copy'] && map['SD']) map['Clean Copy'] = map['SD'];
   return map;
 }, 60000);
 async function getChecklistTemplates() { return checklistTemplatesReader.get(); }
@@ -2041,6 +2043,7 @@ app.put('/api/tasks/:id', requireAuth, requireAssigner, async (req, res) => {
         if (prevAssignee) scheduler.removeAndCompact(rows, prevAssignee, prevSnapshot);
       }
 
+      const prevTaskType = t.taskType;
       if (zone !== undefined || project !== undefined || building !== undefined || taskType !== undefined) {
         const nextZone = zone !== undefined ? zone : t.zone;
         const nextProject = project !== undefined ? project : t.project;
@@ -2054,11 +2057,15 @@ app.put('/api/tasks/:id', requireAuth, requireAssigner, async (req, res) => {
       // taskType. If neither the taskType nor the taskItem is actually
       // changing, resolveTaskItemAndChecklist just hands back the existing
       // checklist untouched (preserving whatever progress was checked off).
-      const resolved = await resolveTaskItemAndChecklist(
-        t.taskType, taskItemRaw !== undefined ? taskItemRaw : t.taskItem, t.taskItem, t.checklist
-      );
-      t.taskItem = resolved.taskItem;
-      t.checklist = resolved.checklist;
+      // A task created before its Task Title had any items stays editable
+      // without one, as long as the title isn't being changed.
+      if (t.taskItem || taskItemRaw || t.taskType !== prevTaskType) {
+        const resolved = await resolveTaskItemAndChecklist(
+          t.taskType, taskItemRaw !== undefined ? taskItemRaw : t.taskItem, t.taskItem, t.checklist
+        );
+        t.taskItem = resolved.taskItem;
+        t.checklist = resolved.checklist;
+      }
       t.description = description || '';
       t.assignee = newAssignee;
       t.startDate = newStart || '';
