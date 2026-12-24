@@ -554,7 +554,9 @@ being lumped under "Team member."
   **Daily report** moved to the *Team performance* card of the Tasks Dashboard.
 - **Project Progress** no longer uses in-app targets. It shows the
   `Database` sheet of `D:\Production\Dashboard.xlsx` (drawings, submitted,
-  approved, pending, rejected, remaining per Project/Package).
+  approved, pending, rejected, remaining per Project/Package). An **All
+  projects** total sits at the top, and *By zone* shows a total per zone (both
+  weighted by drawing count).
 - New **Analysis** tab (**owner and viewers only**): Normal Hours
   per project / month / person, from the Daily Report workbooks in
   `T:\Eng.Tarek-work status\Daily Reports\Architectural` (`Team` + `OLD` for people who left).

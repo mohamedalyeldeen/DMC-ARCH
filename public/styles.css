@@ -747,6 +747,15 @@ input.date-invalid{border-color:var(--rust) !important;}
 .pp-stack{position:relative;}
 .pp-stack .bar-fill{position:absolute;left:0;top:0;}
 .pp-stack .pp-sub{opacity:.4;}
+/* Project Progress: zone and all-projects totals */
+.pp-overall{background:var(--ink);border:1px solid var(--line-on-ink);border-left:3px solid var(--amber);border-radius:5px;padding:12px 16px;margin-bottom:12px;}
+.pp-overall-head{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:8px;font-size:12px;color:var(--text-dim-on-ink);}
+.pp-overall-head b{font-family:'Fraunces',serif;font-size:20px;color:var(--amber);}
+.pp-overall-label{font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:.5px;text-transform:uppercase;color:var(--text-on-ink);}
+.pp-overall.pp-main{margin-bottom:20px;padding:16px 18px;}
+.pp-main .pp-overall-head b{font-size:30px;}
+.pp-main .bar-track,.pp-main .bar-fill{height:14px;}
+.pp-overall .bar-track{background:var(--line-on-ink);}
 .an-row:hover td{background:rgba(226,137,43,.08);}
 
 /* "Question from The Technical Games" pop-up shown at sign-in (light "paper" modal) */

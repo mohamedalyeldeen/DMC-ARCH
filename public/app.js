@@ -3326,15 +3326,37 @@
     `;
   }
 
+  // One summary bar for a group of projects (a zone, or all of them). Weighted by drawing
+  // count: all submitted drawings over all drawings, not the average of the project percentages.
+  function renderProgressOverall(label, rows, main){
+    const sum = k => rows.reduce((s, r) => s + (r[k] || 0), 0);
+    const t = {total: sum('total'), submitted: sum('submitted'), approved: sum('approved'), pending: sum('pending'), rejected: sum('rejected'), remaining: sum('remaining')};
+    const p = ppStats(t);
+    return `
+      <div class="pp-overall${main ? ' pp-main' : ''}">
+        <div class="pp-overall-head">
+          <span class="pp-overall-label">${escapeHtml(label)}</span>
+          <span><b>${p.subPct}%</b> submitted · ${p.apprPct}% approved</span>
+        </div>
+        ${ppBar(p)}
+        <div class="prog-stats" style="margin-top:8px;justify-content:flex-start;gap:18px;flex-wrap:wrap;">
+          <span>${t.submitted} of ${t.total} submitted</span>
+          <span>Approved: <b>${t.approved}</b></span>
+          <span>Pending: <b>${t.pending}</b></span>
+          <span>Remaining: <b>${t.remaining}</b></span>
+          ${t.rejected ? `<span>Rejected: <b>${t.rejected}</b></span>` : ''}
+        </div>
+      </div>`;
+  }
+
   function renderProgressByZone(rows){
     if(!rows.length) return '<div class="notif-empty">No projects to show yet.</div>';
     const zones = Array.from(new Set(rows.map(r=>r.zone)));
     return zones.map(zone=>{
       const zr = rows.filter(r=>r.zone===zone);
-      const total = zr.reduce((s, r) => s + r.total, 0), sub = zr.reduce((s, r) => s + r.submitted, 0), appr = zr.reduce((s, r) => s + r.approved, 0);
       return `
-      <div style="margin-bottom:18px;">
-        <h4 style="margin:0 0 10px;font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:.5px;text-transform:uppercase;color:var(--text-dim-on-ink);">${escapeHtml(zone)} — ${sub} of ${total} submitted · ${appr} approved</h4>
+      <div style="margin-bottom:22px;">
+        ${renderProgressOverall(zone, zr)}
         ${renderProgressCards(zr)}
       </div>`;
     }).join('');
@@ -3362,6 +3384,7 @@
           </div>
         </div>
         <div style="font-size:11px;color:var(--text-dim-on-ink);margin:10px 0 14px;">From the Production Dashboard workbook (its Database sheet)${ppSyncedAt ? ' · last synced ' + escapeHtml(fmtSyncedAt(ppSyncedAt)) : ''}. The bar shows <b>submitted</b> drawings out of the total number of drawings; the darker part is <b>approved</b>.</div>
+        ${rows.length ? renderProgressOverall('All projects', rows, true) : ''}
         ${body}
       </div>
     `;
