@@ -3482,7 +3482,8 @@
     const starts = [today, FC_PLAN.from].concat(it.hold ? [FC_PLAN.holdEnds] : []).sort().pop();
     const d = parseIsoUTC(starts);
     d.setUTCDate(d.getUTCDate() + Math.round(months * 30.44));
-    return d.toLocaleDateString('en-US', {month: 'short', year: 'numeric', timeZone: 'UTC'});
+    // Down to the day, so that adding people shows even when it saves only a few weeks.
+    return d.toLocaleDateString('en-GB', {day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC'});
   }
 
   const fcHoldNote = it => it.hold ? (fcEngineers(it) > 0 ? 'starts ' + fmtMonthLabel(FC_PLAN.holdEnds.slice(0, 7)) : '') : '';
