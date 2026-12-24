@@ -3573,7 +3573,7 @@
       rows: model.items.map((it, i) => {
         const months = fcMonths(it.remaining, plans[i], win);
         const slow = plans[i].keep < 1;
-        const range = (slow || plans[i].extra > 0) && months !== null ? `if ${FC_SLOWDOWN.minMonths}–${FC_MAX_MONTHS} months: ${finishIf(i, FC_SLOWDOWN.minMonths)} – ${finishIf(i, FC_MAX_MONTHS)}` : '';
+        const range = (slow || plans[i].extra > 0) && months !== null ? `stop ${FC_SLOWDOWN.minMonths} mo: ${finishIf(i, FC_SLOWDOWN.minMonths)} · ${FC_MAX_MONTHS} mo: ${finishIf(i, FC_MAX_MONTHS)}` : '';
         return {months: months === null ? '—' : fcRound(months), finish: fcWhen(months, today), range,
           moved: fcWhen(moved[i], today), pace: slow ? fcRound(plans[i].eng * plans[i].keep) + ' eng.' : '', extra: fcRound(plans[i].extra)};
       }),
