@@ -630,6 +630,6 @@ Estimated finish per package. **Remaining** comes from the Dashboard sync; **eng
 
 - **Engineers** = hours on the package ÷ the average hours one engineer logs in a month. **Sheets** = new (Rev.0) shop-drawing sheets.
 - The package is read from the report's *Project* + *Area / Zone* (`fcPackage` in `public/app.js`). Only monthly totals per package are stored (`ForecastSync` tab), no names.
-- **Engineers** and **Pace %** can be typed over to try a plan; nothing is saved.
-- **If freed engineers move on:** engineers leaving a finished or slowed project are shared among the others.
-- **Slow down** (`FC_SLOWDOWN` in `public/app.js`): New Lagoon, Kingsway, Body and ICNC-Club District keep 50% of their engineers from Jan 2027 for 1–4 months (selectable, 4 assumed). Their rate is measured on the months before it. Remove them from the list when the slow down is over.
+- **Engineers**, **Pace %** and **Extra eng.** can be typed over to try a plan; nothing is saved.
+- **If freed engineers move on:** engineers leaving a finished or stopped project are shared among the others.
+- **Stop from Jan 2027** (`FC_SLOWDOWN` in `public/app.js`): New Lagoon, Kingsway, Body and ICNC-Club District stop for 1–4 months (selectable, 4 assumed) and their engineers move to Levels, Evia, ICO-Club District and ICO-Lagoon, split by remaining drawings (**Extra eng.** can be typed over). Both groups are measured on the months before the stop. Remove the lists when it is over.

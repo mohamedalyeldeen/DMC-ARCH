@@ -771,3 +771,4 @@ input.date-invalid{border-color:var(--rust) !important;}
 .gt-v-wrong{color:#a8472b;}
 .gt-v-ok{color:#2e6d65;}
 .fc-slow{font-size:9.5px;text-transform:uppercase;letter-spacing:.4px;color:var(--amber);border:1px solid var(--amber);border-radius:3px;padding:0 4px;white-space:nowrap;}
+.fc-gets{font-size:9.5px;text-transform:uppercase;letter-spacing:.4px;color:#7cc4b9;border:1px solid var(--teal);border-radius:3px;padding:0 4px;white-space:nowrap;}

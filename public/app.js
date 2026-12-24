@@ -3428,12 +3428,15 @@
   let fcEng = {};      // what-if: engineers typed in per project key
   const fcRound = v => Math.round(v * 10) / 10;
   const canSeeForecast = () => isOwner() || isViewer();
-  // Management instruction (Dec 2026): these packages slow down from 1 Jan 2027 for 1 to 4 months
-  // (length not decided yet; `months` is the one assumed until chosen on screen). `pace` is the
-  // percentage of their engineers (and so of their speed) they keep meanwhile.
-  const FC_SLOWDOWN = {from: '2027-01-01', minMonths: 1, months: 4, pace: 50, packages: ['ICNC-New Lagoon', 'Kingsway', 'Body', 'ICNC-Club District']};
+  // Management instruction (Dec 2026): these packages stop from 1 Jan 2027 for up to 4 months
+  // (`months` is the length assumed until another is chosen on screen) and their engineers move
+  // to the `moveTo` packages meanwhile. `pace` = percentage of their engineers the stopped
+  // packages keep (0 = a full stop).
+  const FC_SLOWDOWN = {from: '2027-01-01', minMonths: 1, months: 4, pace: 0, packages: ['ICNC-New Lagoon', 'Kingsway', 'Body', 'ICNC-Club District'],
+    moveTo: ['Levels', 'Evia', 'ICO-Club District', 'ICO-Lagoon']};
   const FC_MAX_MONTHS = 4;
   let fcPace = {};     // what-if: pace % typed in per project key
+  let fcExtra = {};    // what-if: engineers moved onto a project during the stop
   let fcSlowMonths = FC_SLOWDOWN.months;
 
   async function loadForecast(){
@@ -3450,7 +3453,8 @@
     const complete = Array.from(new Set(rows.filter(r => r.pkg === '*' && r.month < today.slice(0, 7)).map(r => r.month))).sort();
     const months = complete.slice(-3);
     if(!months.length) return null;
-    // A slowed package is measured on the months before the slow down, so it isn't cut twice.
+    // Stopped and receiving packages are measured on the months before the stop, so the move
+    // isn't counted twice once the daily reports start showing it.
     const before = complete.filter(m => m < FC_SLOWDOWN.from.slice(0, 7)).slice(-3);
     const sum = (list, k) => list.reduce((s, r) => s + r[k], 0);
     const inWin = rows.filter(r => months.includes(r.month));
@@ -3460,16 +3464,16 @@
     const projEngMonths = sum(proj, 'hours') / hoursPerEng;
     const avgPerEng = projEngMonths > 0 ? sum(proj, 'sheets') / projEngMonths : 0;
     const items = progress.filter(r => r.remaining > 0).map(r => {
-      const listed = FC_SLOWDOWN.packages.some(p => p.toLowerCase() === r.project.toLowerCase());
-      const slowed = listed && before.length > 0;
-      const win = slowed ? before : months, last = win[win.length - 1];
+      const inList = list => before.length > 0 && list.some(p => p.toLowerCase() === r.project.toLowerCase());
+      const slowed = inList(FC_SLOWDOWN.packages), receiver = inList(FC_SLOWDOWN.moveTo);
+      const win = slowed || receiver ? before : months, last = win[win.length - 1];
       const mine = rows.filter(x => win.includes(x.month) && x.pkg.toLowerCase() === r.project.toLowerCase());
       const engMonths = sum(mine, 'hours') / hoursPerEng, sheets = sum(mine, 'sheets');
       const lastRow = mine.find(x => x.month === last);
       // Too little time on it to judge a per-engineer rate: borrow the team's.
       const ownRate = sheets > 0 && engMonths >= 1.5;
       return {key: r.zone + '|' + r.project, zone: r.zone, project: r.project, remaining: r.remaining,
-        slowed, basePace: slowed ? FC_SLOWDOWN.pace : 100,
+        slowed, receiver, basePace: slowed ? FC_SLOWDOWN.pace : 100,
         eng: engMonths / win.length, rate: sheets / win.length,
         perEng: ownRate ? sheets / engMonths : avgPerEng, ownRate,
         fewSheets: sheets > 0 && sheets < 20, people: lastRow ? lastRow.people : 0, lastMonth: last};
@@ -3486,7 +3490,21 @@
     return plan;
   }
 
-  // When the slow down starts and ends, in months from today.
+  // Engineers taken off the stopped packages are split over the receiving ones by their remaining
+  // drawings; a number typed for a project replaces its share.
+  function fcPlans(items){
+    const plans = items.map(fcPlan);
+    const freed = plans.reduce((s, p) => s + p.eng * (1 - p.keep), 0);
+    const base = items.reduce((s, it) => s + (it.receiver ? it.remaining : 0), 0);
+    items.forEach((it, i) => {
+      const share = it.receiver && base > 0 ? freed * it.remaining / base : 0;
+      plans[i].extra = fcExtra[it.key] !== undefined ? fcExtra[it.key] : share;
+      plans[i].extraSpeed = plans[i].extra * it.perEng;
+    });
+    return {plans, freed};
+  }
+
+  // When the stop starts and ends, in months from today.
   function fcWindow(today, lasts){
     const from = parseIsoUTC(FC_SLOWDOWN.from), to = parseIsoUTC(FC_SLOWDOWN.from);
     to.setUTCMonth(to.getUTCMonth() + lasts);
@@ -3494,14 +3512,15 @@
     return {start: away(from), end: away(to)};
   }
 
-  // Months to finish with today's crew: full speed, then slowed for a while, then full again.
+  // Months to finish: today's crew, then the stop (less its own crew, plus any moved in), then
+  // today's crew again.
   function fcMonths(remaining, plan, win){
-    if(!(plan.speed > 0)) return null;
-    const left = remaining - plan.speed * win.start;
-    if(plan.keep >= 1 || left <= 0) return remaining / plan.speed;
-    const during = plan.speed * plan.keep * (win.end - win.start);
-    if(left <= during) return win.start + left / (plan.speed * plan.keep);
-    return win.end + (left - during) / plan.speed;
+    const early = plan.speed * win.start;
+    if(plan.speed > 0 && remaining <= early) return remaining / plan.speed;
+    const speed = plan.speed * plan.keep + plan.extraSpeed;
+    const during = speed * (win.end - win.start), left = remaining - early;
+    if(speed > 0 && left <= during) return win.start + left / speed;
+    return plan.speed > 0 ? win.end + (left - during) / plan.speed : null;
   }
 
   // "If freed engineers move on": engineers leaving a finished or slowed project are shared
@@ -3509,20 +3528,23 @@
   function fcRedistribute(items, plans, win){
     const left = items.map(it => it.remaining), done = items.map(() => null);
     const all = items.map((_, i) => i);
-    const can = i => left[i] > 1e-6 && plans[i].speed > 0 && plans[i].eng > 0;
-    const pool = all.filter(can).reduce((s, i) => s + plans[i].eng, 0);
+    const can = i => left[i] > 1e-6 && ((plans[i].speed > 0 && plans[i].eng > 0) || plans[i].extraSpeed > 0);
+    const pool = all.filter(i => can(i) && plans[i].speed > 0 && plans[i].eng > 0).reduce((s, i) => s + plans[i].eng, 0);
     let t = 0;
     for(;;){
       const run = all.filter(can);
       if(!run.length) break;
       const slowOn = t >= win.start - 1e-9 && t < win.end - 1e-9;
       const slow = slowOn ? run.filter(i => plans[i].keep < 1) : [];
-      const act = run.filter(i => !(slow.includes(i) && plans[i].keep <= 0));
-      const free = pool - slow.reduce((s, i) => s + plans[i].eng * plans[i].keep, 0);
-      const share = act.filter(i => !slow.includes(i)).reduce((s, i) => s + plans[i].eng, 0);
-      const speeds = act.map(i => plans[i].speed * (slow.includes(i) ? plans[i].keep : free / share));
+      const crew = i => slowOn ? plans[i].eng * plans[i].keep + plans[i].extra : plans[i].eng;
+      const pace = i => slowOn ? plans[i].speed * plans[i].keep + plans[i].extraSpeed : plans[i].speed;
+      const act = run.filter(i => pace(i) > 0);
+      const free = pool - slow.reduce((s, i) => s + crew(i), 0);
+      const share = act.filter(i => !slow.includes(i)).reduce((s, i) => s + crew(i), 0);
+      const speeds = act.map(i => pace(i) * (slow.includes(i) ? 1 : free / share));
       const boundary = t < win.start - 1e-9 ? win.start : slowOn ? win.end : Infinity;
       const step = Math.min(boundary - t, ...act.map((i, n) => left[i] / speeds[n]));
+      if(!isFinite(step)) break;
       t += step;
       act.forEach((i, n) => { left[i] -= step * speeds[n]; if(left[i] <= 1e-6){ left[i] = 0; done[i] = t; } });
     }
@@ -3540,7 +3562,7 @@
   // The numbers that change while engineers or pace are being typed in.
   function fcResults(model, today){
     const win = fcWindow(today, fcSlowMonths);
-    const plans = model.items.map(fcPlan);
+    const {plans, freed} = fcPlans(model.items);
     const moved = fcRedistribute(model.items, plans, win);
     const finishIf = (i, lasts) => fcWhen(fcMonths(model.items[i].remaining, plans[i], fcWindow(today, lasts)), today);
     const latest = isSlow => {
@@ -3551,11 +3573,12 @@
       rows: model.items.map((it, i) => {
         const months = fcMonths(it.remaining, plans[i], win);
         const slow = plans[i].keep < 1;
-        const range = slow && months !== null ? `${FC_SLOWDOWN.minMonths}–${FC_MAX_MONTHS} months: ${finishIf(i, FC_SLOWDOWN.minMonths)} – ${finishIf(i, FC_MAX_MONTHS)}` : '';
+        const range = (slow || plans[i].extra > 0) && months !== null ? `if ${FC_SLOWDOWN.minMonths}–${FC_MAX_MONTHS} months: ${finishIf(i, FC_SLOWDOWN.minMonths)} – ${finishIf(i, FC_MAX_MONTHS)}` : '';
         return {months: months === null ? '—' : fcRound(months), finish: fcWhen(months, today), range,
-          moved: fcWhen(moved[i], today), pace: slow ? fcRound(plans[i].eng * plans[i].keep) + ' eng.' : ''};
+          moved: fcWhen(moved[i], today), pace: slow ? fcRound(plans[i].eng * plans[i].keep) + ' eng.' : '', extra: fcRound(plans[i].extra)};
       }),
       engTotal: plans.reduce((s, p) => s + p.eng, 0),
+      freed: fcRound(plans.reduce((s, p) => s + p.extra, 0)) + ' of ' + fcRound(freed),
       fullDone: latest(false), slowDone: latest(true)
     };
   }
@@ -3578,13 +3601,14 @@
         : !it.ownRate ? '<div class="fc-note">very little time on it — rough estimate</div>'
         : it.fewSheets ? '<div class="fc-note">few sheets — rough estimate</div>' : '';
       return `<tr>
-        <td><b>${escapeHtml(it.project)}</b>${it.slowed ? ' <span class="fc-slow">slow down</span>' : ''}<div class="fc-note">${escapeHtml(it.zone)}</div>${note}</td>
+        <td><b>${escapeHtml(it.project)}</b>${it.slowed ? ` <span class="fc-slow">${it.basePace ? 'slow down' : 'stop'}</span>` : ''}${it.receiver ? ' <span class="fc-gets">gets engineers</span>' : ''}<div class="fc-note">${escapeHtml(it.zone)}</div>${note}</td>
         <td>${it.remaining}</td>
         <td>${fcRound(it.eng)}<div class="fc-note">${it.people} ${it.people === 1 ? 'person' : 'people'} in ${escapeHtml(fmtMonthLabel(it.lastMonth))}</div></td>
         <td>${fcRound(it.rate)}</td>
         <td>${it.ownRate ? fcRound(it.perEng) : '—'}</td>
         <td><input type="number" class="target-input fc-eng" min="0" max="50" step="0.5" data-key="${escapeHtml(it.key)}" value="${typed === undefined ? fcRound(it.eng) : typed}"></td>
         <td><input type="number" class="target-input fc-pace" min="0" max="100" step="10" data-key="${escapeHtml(it.key)}" value="${fcPace[it.key] !== undefined ? fcPace[it.key] : it.basePace}"><div class="fc-note fc-after">${r.pace}</div></td>
+        <td><input type="number" class="target-input fc-extra" min="0" max="50" step="0.5" data-key="${escapeHtml(it.key)}" value="${fcExtra[it.key] !== undefined ? fcExtra[it.key] : r.extra}"></td>
         <td class="fc-months">${r.months}</td>
         <td class="fc-finish"><b>${r.finish}</b><div class="fc-note fc-range">${r.range}</div></td>
         <td class="fc-moved">${r.moved}</td>
@@ -3592,7 +3616,7 @@
     }).join('');
     return `
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px;">${syncBtn}
-        <span class="fc-note">Slow down lasts</span>
+        <span class="fc-note">Stop lasts</span>
         <div class="gantt-toggle-group">${[1, 2, 3, 4].map(m => `<button type="button" class="gantt-toggle-btn fc-dur ${fcSlowMonths === m ? 'active' : ''}" data-months="${m}">${m} mo</button>`).join('')}</div>
         <button type="button" class="gantt-toggle-btn" id="fcResetBtn">Reset my changes</button>
       </div>
@@ -3602,22 +3626,23 @@
           <span><b id="fcFullDone">${res.fullDone}</b></span>
         </div>
         <div class="prog-stats" style="justify-content:flex-start;gap:18px;flex-wrap:wrap;">
-          <span>Slowed projects finished by: <b id="fcSlowDone">${res.slowDone}</b></span>
-          <span>Remaining: <b>${remaining}</b> drawings (${slowedLeft} in slowed projects)</span>
+          <span>Stopped projects finished by: <b id="fcSlowDone">${res.slowDone}</b></span>
+          <span>Engineers moved during the stop: <b id="fcMoved">${res.freed}</b></span>
+          <span>Remaining: <b>${remaining}</b> drawings (${slowedLeft} in stopped projects)</span>
           <span>Team rate: <b>${fcRound(model.teamRate)}</b> sheets / month</span>
           <span>Engineers on projects: <b>${fcRound(model.teamEng)}</b> · in the table below: <b id="fcEngTotal">${fcRound(res.engTotal)}</b></span>
         </div>
       </div>
       <div style="overflow-x:auto;">
         <table class="dash-table">
-          <thead><tr><th>Project</th><th>Remaining</th><th>Engineers now</th><th>Sheets / month</th><th>Sheets / engineer</th><th>Engineers (change me)</th><th>Pace % in slow down</th><th>Months</th><th>Finish</th><th>If freed engineers move on</th></tr></thead>
+          <thead><tr><th>Project</th><th>Remaining</th><th>Engineers now</th><th>Sheets / month</th><th>Sheets / engineer</th><th>Engineers (change me)</th><th>Pace % during stop</th><th>Extra eng. during stop</th><th>Months</th><th>Finish</th><th>If freed engineers move on</th></tr></thead>
           <tbody>${trs}</tbody>
         </table>
       </div>
       <div class="fc-note" style="margin-top:12px;">
         Based on the daily reports of ${model.months.map(m => escapeHtml(fmtMonthLabel(m))).join(', ')}${fcData.syncedAt ? ' (synced ' + escapeHtml(fmtSyncedAt(fcData.syncedAt)) + ')' : ''}.
         One engineer = ${Math.round(model.hoursPerEng)} logged hours a month. Sheets = new (Rev.0) shop-drawing sheets, which can run ahead of the Dashboard's submitted count.
-        Slow down from ${escapeHtml(startLabel)} for ${fcSlowMonths} month${fcSlowMonths > 1 ? 's' : ''} (length not confirmed): ${escapeHtml(FC_SLOWDOWN.packages.join(', '))} keep ${FC_SLOWDOWN.pace}% of their engineers, then return to full pace.
+        From ${escapeHtml(startLabel)} for ${fcSlowMonths} month${fcSlowMonths > 1 ? 's' : ''}: ${escapeHtml(FC_SLOWDOWN.packages.join(', '))} ${FC_SLOWDOWN.pace ? `keep ${FC_SLOWDOWN.pace}% of their engineers` : 'stop'}; the freed engineers work on ${escapeHtml(FC_SLOWDOWN.moveTo.join(', '))} (split by remaining drawings, at each project's usual rate from day one), then go back.
         ${model.unnamed >= 0.05 ? fcRound(model.unnamed) + ' engineers\' time names no package and is in no row (it still counts in the team rate). ' : ''}
         Remaining = not yet submitted; rework and new scope are not added. These are estimates, not commitments.
       </div>`;
@@ -3629,12 +3654,12 @@
     if(sync) sync.addEventListener('click', ()=> go(false));
     if(change) change.addEventListener('click', ()=> go(true));
     const reset = document.getElementById('fcResetBtn');
-    if(reset) reset.addEventListener('click', ()=>{ fcEng = {}; fcPace = {}; fcSlowMonths = FC_SLOWDOWN.months; renderProjectProgressView(); });
+    if(reset) reset.addEventListener('click', ()=>{ fcEng = {}; fcPace = {}; fcExtra = {}; fcSlowMonths = FC_SLOWDOWN.months; renderProjectProgressView(); });
     document.querySelectorAll('#projectProgressView .fc-dur').forEach(b => b.addEventListener('click', ()=>{ fcSlowMonths = +b.dataset.months; renderProjectProgressView(); }));
-    const inputs = Array.from(document.querySelectorAll('#projectProgressView .fc-eng, #projectProgressView .fc-pace'));
+    const inputs = Array.from(document.querySelectorAll('#projectProgressView .fc-eng, #projectProgressView .fc-pace, #projectProgressView .fc-extra'));
     inputs.forEach(inp => inp.addEventListener('input', ()=>{
       const isPace = inp.classList.contains('fc-pace');
-      const store = isPace ? fcPace : fcEng;
+      const store = isPace ? fcPace : inp.classList.contains('fc-extra') ? fcExtra : fcEng;
       const v = parseFloat(inp.value);
       if(v >= 0) store[inp.dataset.key] = Math.min(v, isPace ? 100 : 50); else delete store[inp.dataset.key];
       // Only the results are rewritten, so the box being typed in keeps its focus.
@@ -3646,10 +3671,13 @@
         tr.querySelector('.fc-moved').textContent = res.rows[i].moved;
         tr.querySelector('.fc-after').textContent = res.rows[i].pace;
         tr.querySelector('.fc-range').textContent = res.rows[i].range;
+        const extra = tr.querySelector('.fc-extra');
+        if(extra !== inp && fcExtra[extra.dataset.key] === undefined) extra.value = res.rows[i].extra;
       });
       document.getElementById('fcEngTotal').textContent = fcRound(res.engTotal);
       document.getElementById('fcFullDone').textContent = res.fullDone;
       document.getElementById('fcSlowDone').textContent = res.slowDone;
+      document.getElementById('fcMoved').textContent = res.freed;
     }));
   }
 
@@ -3727,7 +3755,7 @@
     anLoaded = false; anLoading = false; anFetchedAt = 0; anData = {rows: [], syncedAt: ''}; anCost = null;
     anFilters = anBlankFilters(); anMode = 'project'; anMetric = 'hours'; anOpen = new Set();
     ppLoaded = false; ppFetchedAt = 0; ppSyncedAt = ''; ppRows = [];
-    fcData = null; fcEng = {}; fcPace = {}; fcSlowMonths = FC_SLOWDOWN.months; ppViewMode = 'zone';
+    fcData = null; fcEng = {}; fcPace = {}; fcExtra = {}; fcSlowMonths = FC_SLOWDOWN.months; ppViewMode = 'zone';
     const a = document.getElementById('analysisView'); if(a) a.innerHTML = '';
     const p = document.getElementById('projectProgressView'); if(p) p.innerHTML = '';
   }
