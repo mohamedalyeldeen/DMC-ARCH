@@ -756,6 +756,7 @@ input.date-invalid{border-color:var(--rust) !important;}
 .pp-main .pp-overall-head b{font-size:30px;}
 .pp-main .bar-track,.pp-main .bar-fill{height:14px;}
 .pp-overall .bar-track{background:var(--line-on-ink);}
+.fc-note{font-size:10.5px;color:var(--text-dim-on-ink);}
 .an-row:hover td{background:rgba(226,137,43,.08);}
 
 /* "Question from The Technical Games" pop-up shown at sign-in (light "paper" modal) */
@@ -769,3 +770,4 @@ input.date-invalid{border-color:var(--rust) !important;}
 .gt-verdict{margin-top:12px;font-size:12.5px;font-weight:600;}
 .gt-v-wrong{color:#a8472b;}
 .gt-v-ok{color:#2e6d65;}
+.fc-slow{font-size:9.5px;text-transform:uppercase;letter-spacing:.4px;color:var(--amber);border:1px solid var(--amber);border-radius:3px;padding:0 4px;white-space:nowrap;}

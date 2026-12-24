@@ -3083,6 +3083,18 @@
     try{ dirs.push(await root.getDirectoryHandle('OLD')); }catch(e){}
     return dirs;
   }
+  // Daily Report "Project" + "Area / Zone" -> the package name the Dashboard uses ('' = can't tell).
+  function fcPackage(project, area){
+    const p = xlNorm(project).toLowerCase(), a = xlNorm(area).toLowerCase();
+    const direct = {evia: 'Evia', rhodes: 'Rhodes', skala: 'Skala', lvls: 'Levels', levels: 'Levels', aliva: 'Aliva', cop: 'COP', 'mv 1.1': 'MV1 Extension', kingsway: 'Kingsway'};
+    if(direct[p]) return direct[p];
+    const first = rules => { const hit = rules.find(r => r[0].test(a)); return hit ? hit[1] : ''; };
+    if(/october/.test(p)) return first([[/king/, 'Kingsway'], [/mountain|moubtan/, 'Mountain park'], [/commercial/, 'Commercial building'], [/lagoon|ivl|ivp|ivb/, 'ICO-Lagoon'], [/skala/, 'Skala'],
+      [/club|p0?o?[35]|podium|^al$|^ar$|^cr|^dr$|b\.(al|cr)|building (al|ar|cr|dr)|basement/, 'ICO-Club District']]);
+    if(/new cairo/.test(p)) return first([[/heart/, 'Heart Work'], [/body/, 'Body'], [/club|2-4-6|^ug|d\*|sports/, 'ICNC-Club District'], [/old lagoon|podium 0?[345]\b|building b\b/, 'ICNC-Old Lagoon'],
+      [/building [fghi]|podium (1[789]|20)|lagoon/, 'ICNC-New Lagoon']]);
+    return '';
+  }
   async function readHours(root, XLSX, setLabel){
     const handles = [];
     for(const dir of await dailyReportDirs(root)){
@@ -3092,7 +3104,12 @@
     }
     if(!handles.length) throw new Error('No Excel files found. Pick the "Architectural" folder of the Daily Reports (the one that contains "Team" and "OLD").');
     handles.sort((a, b) => a.name.localeCompare(b.name));
-    const by = {}, skipped = [];
+    const by = {}, skipped = [], fcBy = {};
+    // For the Forecast: per (month, package) hours, new SD sheets and who worked on it.
+    const fcAdd = (month, pkg, person, hours, sheets) => {
+      const o = fcBy[month + '|' + pkg] = fcBy[month + '|' + pkg] || {month, pkg, hours: 0, sheets: 0, who: new Set()};
+      o.hours += hours; o.sheets += sheets; if(hours > 0) o.who.add(person);
+    };
     for(let i = 0; i < handles.length; i++){
       const h = handles[i];
       setLabel('Reading ' + (i + 1) + '/' + handles.length + '…');
@@ -3101,7 +3118,7 @@
         const ws = wb.Sheets && wb.Sheets['Database'];
         if(!ws){ skipped.push(h.name + ' (no Database sheet)'); continue; }
         const aoa = XLSX.utils.sheet_to_json(ws, {header: 1, raw: true, defval: ''});
-        const c = xlColumns(aoa[0] || [], ['date', 'project', 'type', 'subtype', 'rev no.', 'normal hours', 'no of dwgs', 'dwgs status']);
+        const c = xlColumns(aoa[0] || [], ['date', 'project', 'type', 'subtype', 'rev no.', 'normal hours', 'no of dwgs', 'dwgs status', 'area / zone']);
         if(c['date'] < 0 || c['normal hours'] < 0){ skipped.push(h.name + ' (columns not found)'); continue; }
         const person = h.name.replace(/\.[^.]+$/, '');
         for(let r = 1; r < aoa.length; r++){
@@ -3120,19 +3137,27 @@
           const sub = c['subtype'] >= 0 ? xlNorm(row[c['subtype']]) : '';
           const st = c['dwgs status'] >= 0 ? xlNorm(row[c['dwgs status']]) : '';
           o.hours += Math.max(0, hours); o.dwgs += weightedDrawings(type, sub, rev, nDw, st);
+          fcAdd(month, '*', person, Math.max(0, hours), 0);
+          if(project.toLowerCase() !== 'engineering building'){
+            const sheets = weightedDrawings(type, '', rev, nDw, st) && /^shop ?drawings$/i.test(type) ? nDw : 0;
+            fcAdd(month, fcPackage(project, c['area / zone'] >= 0 ? row[c['area / zone']] : '') || '?', person, Math.max(0, hours), sheets);
+          }
         }
       }catch(e){ skipped.push(h.name + ' (' + ((e && e.message) || 'unreadable') + ')'); }
     }
-    return {rows: Object.values(by), skipped};
+    const fc = Object.values(fcBy).map(o => ({month: o.month, pkg: o.pkg, hours: Math.round(o.hours * 100) / 100, sheets: o.sheets, people: o.who.size}));
+    return {rows: Object.values(by), fc, skipped};
   }
 
   async function syncHours(setLabel, forcePick){
     const dir = await syncPick('dir', forcePick, 'archDir');
     const XLSX = await loadXlsxLib();
-    const {rows, skipped} = await readHours(dir, XLSX, setLabel);
+    const {rows, fc, skipped} = await readHours(dir, XLSX, setLabel);
     if(!rows.length) throw new Error('No hours found in those files.' + (skipped.length ? '\n\nSkipped:\n' + skipped.join('\n') : ''));
     setLabel('Uploading…');
     const res = await api('POST', '/api/sync/hours', {rows});
+    await api('POST', '/api/sync/forecast', {rows: fc});
+    fcData = null;
     alert('Synced ' + res.people + ' people (' + res.saved + ' summary rows).' + (skipped.length ? '\n\nSkipped:\n' + skipped.join('\n') : ''));
   }
 
@@ -3395,11 +3420,247 @@
     }).join('');
   }
 
+  // ---------- Forecast (owner + viewers: it is built from the daily reports) ----------
+  // Remaining drawings come from the Dashboard; delivery rate and engineers per package come
+  // from the daily reports, averaged over the last 3 complete months.
+  let fcData = null;   // {rows, syncedAt} | {error}
+  let fcLoading = false;
+  let fcEng = {};      // what-if: engineers typed in per project key
+  const fcRound = v => Math.round(v * 10) / 10;
+  const canSeeForecast = () => isOwner() || isViewer();
+  // Management instruction (Dec 2026): these packages slow down from 1 Jan 2027 for 1 to 4 months
+  // (length not decided yet; `months` is the one assumed until chosen on screen). `pace` is the
+  // percentage of their engineers (and so of their speed) they keep meanwhile.
+  const FC_SLOWDOWN = {from: '2027-01-01', minMonths: 1, months: 4, pace: 50, packages: ['ICNC-New Lagoon', 'Kingsway', 'Body', 'ICNC-Club District']};
+  const FC_MAX_MONTHS = 4;
+  let fcPace = {};     // what-if: pace % typed in per project key
+  let fcSlowMonths = FC_SLOWDOWN.months;
+
+  async function loadForecast(){
+    if(fcLoading) return;
+    fcLoading = true;
+    try{ fcData = await api('GET', '/api/forecast'); }
+    catch(e){ fcData = {error: e.message}; }
+    fcLoading = false;
+    if(ppViewMode === 'forecast') renderProjectProgressView();
+  }
+
+  function fcModel(data, progress, today){
+    const rows = data.rows || [];
+    const complete = Array.from(new Set(rows.filter(r => r.pkg === '*' && r.month < today.slice(0, 7)).map(r => r.month))).sort();
+    const months = complete.slice(-3);
+    if(!months.length) return null;
+    // A slowed package is measured on the months before the slow down, so it isn't cut twice.
+    const before = complete.filter(m => m < FC_SLOWDOWN.from.slice(0, 7)).slice(-3);
+    const sum = (list, k) => list.reduce((s, r) => s + r[k], 0);
+    const inWin = rows.filter(r => months.includes(r.month));
+    const all = inWin.filter(r => r.pkg === '*'), proj = inWin.filter(r => r.pkg !== '*');
+    const hoursPerEng = sum(all, 'hours') / sum(all, 'people');       // one engineer for one month
+    if(!(hoursPerEng > 0)) return null;
+    const projEngMonths = sum(proj, 'hours') / hoursPerEng;
+    const avgPerEng = projEngMonths > 0 ? sum(proj, 'sheets') / projEngMonths : 0;
+    const items = progress.filter(r => r.remaining > 0).map(r => {
+      const listed = FC_SLOWDOWN.packages.some(p => p.toLowerCase() === r.project.toLowerCase());
+      const slowed = listed && before.length > 0;
+      const win = slowed ? before : months, last = win[win.length - 1];
+      const mine = rows.filter(x => win.includes(x.month) && x.pkg.toLowerCase() === r.project.toLowerCase());
+      const engMonths = sum(mine, 'hours') / hoursPerEng, sheets = sum(mine, 'sheets');
+      const lastRow = mine.find(x => x.month === last);
+      // Too little time on it to judge a per-engineer rate: borrow the team's.
+      const ownRate = sheets > 0 && engMonths >= 1.5;
+      return {key: r.zone + '|' + r.project, zone: r.zone, project: r.project, remaining: r.remaining,
+        slowed, basePace: slowed ? FC_SLOWDOWN.pace : 100,
+        eng: engMonths / win.length, rate: sheets / win.length,
+        perEng: ownRate ? sheets / engMonths : avgPerEng, ownRate,
+        fewSheets: sheets > 0 && sheets < 20, people: lastRow ? lastRow.people : 0, lastMonth: last};
+    }).sort((a, b) => b.remaining - a.remaining);
+    return {months, hoursPerEng, avgPerEng, items, teamRate: sum(proj, 'sheets') / months.length,
+      teamEng: projEngMonths / months.length, unnamed: sum(proj.filter(x => x.pkg === '?'), 'hours') / hoursPerEng / months.length};
+  }
+
+  // Engineers, sheets/month and pace for one project, honouring what was typed in.
+  function fcPlan(it){
+    const typed = fcEng[it.key], pace = fcPace[it.key] !== undefined ? fcPace[it.key] : it.basePace;
+    const plan = typed === undefined ? {eng: it.eng, speed: it.rate} : {eng: typed, speed: typed * it.perEng};
+    plan.keep = pace / 100;
+    return plan;
+  }
+
+  // When the slow down starts and ends, in months from today.
+  function fcWindow(today, lasts){
+    const from = parseIsoUTC(FC_SLOWDOWN.from), to = parseIsoUTC(FC_SLOWDOWN.from);
+    to.setUTCMonth(to.getUTCMonth() + lasts);
+    const away = d => Math.max(0, (d - parseIsoUTC(today)) / 86400000 / 30.44);
+    return {start: away(from), end: away(to)};
+  }
+
+  // Months to finish with today's crew: full speed, then slowed for a while, then full again.
+  function fcMonths(remaining, plan, win){
+    if(!(plan.speed > 0)) return null;
+    const left = remaining - plan.speed * win.start;
+    if(plan.keep >= 1 || left <= 0) return remaining / plan.speed;
+    const during = plan.speed * plan.keep * (win.end - win.start);
+    if(left <= during) return win.start + left / (plan.speed * plan.keep);
+    return win.end + (left - during) / plan.speed;
+  }
+
+  // "If freed engineers move on": engineers leaving a finished or slowed project are shared
+  // among the ones running at full pace, in proportion to the engineers already on them.
+  function fcRedistribute(items, plans, win){
+    const left = items.map(it => it.remaining), done = items.map(() => null);
+    const all = items.map((_, i) => i);
+    const can = i => left[i] > 1e-6 && plans[i].speed > 0 && plans[i].eng > 0;
+    const pool = all.filter(can).reduce((s, i) => s + plans[i].eng, 0);
+    let t = 0;
+    for(;;){
+      const run = all.filter(can);
+      if(!run.length) break;
+      const slowOn = t >= win.start - 1e-9 && t < win.end - 1e-9;
+      const slow = slowOn ? run.filter(i => plans[i].keep < 1) : [];
+      const act = run.filter(i => !(slow.includes(i) && plans[i].keep <= 0));
+      const free = pool - slow.reduce((s, i) => s + plans[i].eng * plans[i].keep, 0);
+      const share = act.filter(i => !slow.includes(i)).reduce((s, i) => s + plans[i].eng, 0);
+      const speeds = act.map(i => plans[i].speed * (slow.includes(i) ? plans[i].keep : free / share));
+      const boundary = t < win.start - 1e-9 ? win.start : slowOn ? win.end : Infinity;
+      const step = Math.min(boundary - t, ...act.map((i, n) => left[i] / speeds[n]));
+      t += step;
+      act.forEach((i, n) => { left[i] -= step * speeds[n]; if(left[i] <= 1e-6){ left[i] = 0; done[i] = t; } });
+    }
+    return done;
+  }
+
+  function fcWhen(months, today){
+    if(months === null || !isFinite(months)) return '—';
+    if(months > 60) return 'over 5 years';
+    const d = parseIsoUTC(today);
+    d.setUTCDate(d.getUTCDate() + Math.round(months * 30.44));
+    return d.toLocaleDateString('en-US', {month: 'short', year: 'numeric', timeZone: 'UTC'});
+  }
+
+  // The numbers that change while engineers or pace are being typed in.
+  function fcResults(model, today){
+    const win = fcWindow(today, fcSlowMonths);
+    const plans = model.items.map(fcPlan);
+    const moved = fcRedistribute(model.items, plans, win);
+    const finishIf = (i, lasts) => fcWhen(fcMonths(model.items[i].remaining, plans[i], fcWindow(today, lasts)), today);
+    const latest = isSlow => {
+      const list = moved.filter((m, i) => m !== null && (plans[i].keep < 1) === isSlow);
+      return list.length ? fcWhen(Math.max(...list), today) : '—';
+    };
+    return {
+      rows: model.items.map((it, i) => {
+        const months = fcMonths(it.remaining, plans[i], win);
+        const slow = plans[i].keep < 1;
+        const range = slow && months !== null ? `${FC_SLOWDOWN.minMonths}–${FC_MAX_MONTHS} months: ${finishIf(i, FC_SLOWDOWN.minMonths)} – ${finishIf(i, FC_MAX_MONTHS)}` : '';
+        return {months: months === null ? '—' : fcRound(months), finish: fcWhen(months, today), range,
+          moved: fcWhen(moved[i], today), pace: slow ? fcRound(plans[i].eng * plans[i].keep) + ' eng.' : ''};
+      }),
+      engTotal: plans.reduce((s, p) => s + p.eng, 0),
+      fullDone: latest(false), slowDone: latest(true)
+    };
+  }
+
+  function renderForecast(){
+    if(!fcData){ loadForecast(); return '<div class="notif-empty">Loading…</div>'; }
+    if(fcData.error) return `<div class="notif-empty">${escapeHtml(fcData.error)}</div>`;
+    const today = todayStr();
+    const model = fcModel(fcData, ppRows, today);
+    const syncBtn = isOwner() ? syncBtnsHtml('fcSyncBtn', '⟳ Sync Daily Reports', 'fcChangeSrcBtn') : '';
+    if(!model) return `<div class="notif-empty">${isOwner() ? 'No daily-report data for the forecast yet — press “Sync Daily Reports” and choose the Architectural folder.' : 'The forecast hasn\'t been synced yet.'}</div><div style="display:flex;gap:10px;">${syncBtn}</div>`;
+    if(!model.items.length) return '<div class="notif-empty">Nothing is remaining on any project.</div>';
+    const res = fcResults(model, today);
+    const remaining = model.items.reduce((s, it) => s + it.remaining, 0);
+    const slowedLeft = model.items.reduce((s, it) => s + (it.slowed ? it.remaining : 0), 0);
+    const startLabel = fmtMonthLabel(FC_SLOWDOWN.from.slice(0, 7));
+    const trs = model.items.map((it, i) => {
+      const r = res.rows[i], typed = fcEng[it.key];
+      const note = !(it.rate > 0) ? '<div class="fc-note">no new sheets lately — team average used if you add engineers</div>'
+        : !it.ownRate ? '<div class="fc-note">very little time on it — rough estimate</div>'
+        : it.fewSheets ? '<div class="fc-note">few sheets — rough estimate</div>' : '';
+      return `<tr>
+        <td><b>${escapeHtml(it.project)}</b>${it.slowed ? ' <span class="fc-slow">slow down</span>' : ''}<div class="fc-note">${escapeHtml(it.zone)}</div>${note}</td>
+        <td>${it.remaining}</td>
+        <td>${fcRound(it.eng)}<div class="fc-note">${it.people} ${it.people === 1 ? 'person' : 'people'} in ${escapeHtml(fmtMonthLabel(it.lastMonth))}</div></td>
+        <td>${fcRound(it.rate)}</td>
+        <td>${it.ownRate ? fcRound(it.perEng) : '—'}</td>
+        <td><input type="number" class="target-input fc-eng" min="0" max="50" step="0.5" data-key="${escapeHtml(it.key)}" value="${typed === undefined ? fcRound(it.eng) : typed}"></td>
+        <td><input type="number" class="target-input fc-pace" min="0" max="100" step="10" data-key="${escapeHtml(it.key)}" value="${fcPace[it.key] !== undefined ? fcPace[it.key] : it.basePace}"><div class="fc-note fc-after">${r.pace}</div></td>
+        <td class="fc-months">${r.months}</td>
+        <td class="fc-finish"><b>${r.finish}</b><div class="fc-note fc-range">${r.range}</div></td>
+        <td class="fc-moved">${r.moved}</td>
+      </tr>`;
+    }).join('');
+    return `
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px;">${syncBtn}
+        <span class="fc-note">Slow down lasts</span>
+        <div class="gantt-toggle-group">${[1, 2, 3, 4].map(m => `<button type="button" class="gantt-toggle-btn fc-dur ${fcSlowMonths === m ? 'active' : ''}" data-months="${m}">${m} mo</button>`).join('')}</div>
+        <button type="button" class="gantt-toggle-btn" id="fcResetBtn">Reset my changes</button>
+      </div>
+      <div class="pp-overall pp-main">
+        <div class="pp-overall-head">
+          <span class="pp-overall-label">If freed engineers move on — full-pace projects finished by</span>
+          <span><b id="fcFullDone">${res.fullDone}</b></span>
+        </div>
+        <div class="prog-stats" style="justify-content:flex-start;gap:18px;flex-wrap:wrap;">
+          <span>Slowed projects finished by: <b id="fcSlowDone">${res.slowDone}</b></span>
+          <span>Remaining: <b>${remaining}</b> drawings (${slowedLeft} in slowed projects)</span>
+          <span>Team rate: <b>${fcRound(model.teamRate)}</b> sheets / month</span>
+          <span>Engineers on projects: <b>${fcRound(model.teamEng)}</b> · in the table below: <b id="fcEngTotal">${fcRound(res.engTotal)}</b></span>
+        </div>
+      </div>
+      <div style="overflow-x:auto;">
+        <table class="dash-table">
+          <thead><tr><th>Project</th><th>Remaining</th><th>Engineers now</th><th>Sheets / month</th><th>Sheets / engineer</th><th>Engineers (change me)</th><th>Pace % in slow down</th><th>Months</th><th>Finish</th><th>If freed engineers move on</th></tr></thead>
+          <tbody>${trs}</tbody>
+        </table>
+      </div>
+      <div class="fc-note" style="margin-top:12px;">
+        Based on the daily reports of ${model.months.map(m => escapeHtml(fmtMonthLabel(m))).join(', ')}${fcData.syncedAt ? ' (synced ' + escapeHtml(fmtSyncedAt(fcData.syncedAt)) + ')' : ''}.
+        One engineer = ${Math.round(model.hoursPerEng)} logged hours a month. Sheets = new (Rev.0) shop-drawing sheets, which can run ahead of the Dashboard's submitted count.
+        Slow down from ${escapeHtml(startLabel)} for ${fcSlowMonths} month${fcSlowMonths > 1 ? 's' : ''} (length not confirmed): ${escapeHtml(FC_SLOWDOWN.packages.join(', '))} keep ${FC_SLOWDOWN.pace}% of their engineers, then return to full pace.
+        ${model.unnamed >= 0.05 ? fcRound(model.unnamed) + ' engineers\' time names no package and is in no row (it still counts in the team rate). ' : ''}
+        Remaining = not yet submitted; rework and new scope are not added. These are estimates, not commitments.
+      </div>`;
+  }
+
+  function wireForecast(){
+    const sync = document.getElementById('fcSyncBtn'), change = document.getElementById('fcChangeSrcBtn');
+    const go = force => runSync(sync, async setLabel => { await syncHours(setLabel, force); await loadForecast(); });
+    if(sync) sync.addEventListener('click', ()=> go(false));
+    if(change) change.addEventListener('click', ()=> go(true));
+    const reset = document.getElementById('fcResetBtn');
+    if(reset) reset.addEventListener('click', ()=>{ fcEng = {}; fcPace = {}; fcSlowMonths = FC_SLOWDOWN.months; renderProjectProgressView(); });
+    document.querySelectorAll('#projectProgressView .fc-dur').forEach(b => b.addEventListener('click', ()=>{ fcSlowMonths = +b.dataset.months; renderProjectProgressView(); }));
+    const inputs = Array.from(document.querySelectorAll('#projectProgressView .fc-eng, #projectProgressView .fc-pace'));
+    inputs.forEach(inp => inp.addEventListener('input', ()=>{
+      const isPace = inp.classList.contains('fc-pace');
+      const store = isPace ? fcPace : fcEng;
+      const v = parseFloat(inp.value);
+      if(v >= 0) store[inp.dataset.key] = Math.min(v, isPace ? 100 : 50); else delete store[inp.dataset.key];
+      // Only the results are rewritten, so the box being typed in keeps its focus.
+      const today = todayStr(), res = fcResults(fcModel(fcData, ppRows, today), today);
+      Array.from(document.querySelectorAll('#projectProgressView .fc-eng')).forEach((box, i) => {
+        const tr = box.closest('tr');
+        tr.querySelector('.fc-months').textContent = res.rows[i].months;
+        tr.querySelector('.fc-finish b').textContent = res.rows[i].finish;
+        tr.querySelector('.fc-moved').textContent = res.rows[i].moved;
+        tr.querySelector('.fc-after').textContent = res.rows[i].pace;
+        tr.querySelector('.fc-range').textContent = res.rows[i].range;
+      });
+      document.getElementById('fcEngTotal').textContent = fcRound(res.engTotal);
+      document.getElementById('fcFullDone').textContent = res.fullDone;
+      document.getElementById('fcSlowDone').textContent = res.slowDone;
+    }));
+  }
+
+
   function renderProjectProgressView(){
     const el = document.getElementById('projectProgressView');
+    if(ppViewMode === 'forecast' && !canSeeForecast()) ppViewMode = 'zone';
     const rows = ppRows.slice();
     const body = !rows.length
       ? `<div class="notif-empty">${isOwner() ? 'No data yet — press “Sync from Dashboard” and choose D:\\Production\\Dashboard.xlsx.' : 'Project progress hasn\'t been synced yet.'}</div>`
+      : ppViewMode==='forecast' ? renderForecast()
       : ppViewMode==='table' ? renderProgressTable(rows)
       : ppViewMode==='cards' ? renderProgressCards(rows)
       : renderProgressByZone(rows);
@@ -3413,6 +3674,7 @@
               <button class="gantt-toggle-btn ${ppViewMode==='cards'?'active':''}" id="ppModeCardsBtn">Cards</button>
               <button class="gantt-toggle-btn ${ppViewMode==='table'?'active':''}" id="ppModeTableBtn">Table</button>
               <button class="gantt-toggle-btn ${ppViewMode==='zone'?'active':''}" id="ppModeZoneBtn">By zone</button>
+              ${canSeeForecast() ? `<button class="gantt-toggle-btn ${ppViewMode==='forecast'?'active':''}" id="ppModeForecastBtn">Forecast</button>` : ''}
             </div>
           </div>
         </div>
@@ -3428,6 +3690,10 @@
     document.getElementById('ppModeCardsBtn').addEventListener('click', ()=>{ ppViewMode='cards'; renderProjectProgressView(); });
     document.getElementById('ppModeTableBtn').addEventListener('click', ()=>{ ppViewMode='table'; renderProjectProgressView(); });
     document.getElementById('ppModeZoneBtn').addEventListener('click', ()=>{ ppViewMode='zone'; renderProjectProgressView(); });
+    const forecastBtn = document.getElementById('ppModeForecastBtn');
+    // Fetched again on each visit, so a sync done on the Analysis tab shows up.
+    if(forecastBtn) forecastBtn.addEventListener('click', ()=>{ ppViewMode='forecast'; fcData=null; renderProjectProgressView(); });
+    wireForecast();
     const sync = document.getElementById('ppSyncBtn'), change = document.getElementById('ppChangeSrcBtn');
     const go = force => runSync(sync, async setLabel => { await syncProgress(setLabel, force); await loadAndRenderProjectProgress(true); });
     if(sync) sync.addEventListener('click', ()=> go(false));
@@ -3461,6 +3727,7 @@
     anLoaded = false; anLoading = false; anFetchedAt = 0; anData = {rows: [], syncedAt: ''}; anCost = null;
     anFilters = anBlankFilters(); anMode = 'project'; anMetric = 'hours'; anOpen = new Set();
     ppLoaded = false; ppFetchedAt = 0; ppSyncedAt = ''; ppRows = [];
+    fcData = null; fcEng = {}; fcPace = {}; fcSlowMonths = FC_SLOWDOWN.months; ppViewMode = 'zone';
     const a = document.getElementById('analysisView'); if(a) a.innerHTML = '';
     const p = document.getElementById('projectProgressView'); if(p) p.innerHTML = '';
   }

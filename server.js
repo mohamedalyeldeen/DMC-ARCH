@@ -551,6 +551,33 @@ app.post('/api/sync/hours', requireAuth, requireOwner, async (req, res) => {
   } catch (e) { sendErr(res, e); }
 });
 
+// Project Progress → Forecast: monthly hours / new sheets / head count per package.
+// Comes from the daily reports, so it has the same readers as /api/hours.
+app.get('/api/forecast', requireAuth, async (req, res) => {
+  try {
+    if (req.user.role !== 'owner' && !req.user.isViewer) throw new Error('FORBIDDEN');
+    const rows = await readTab('ForecastSync').catch(() => []);
+    res.set('Cache-Control', 'no-store');
+    res.json({ rows: rows.map(r => ({ month: r.month, pkg: r.pkg, hours: r.hours, sheets: r.sheets, people: r.people })), syncedAt: rows.length ? rows[0].syncedAt : '' });
+  } catch (e) { sendErr(res, e); }
+});
+
+app.post('/api/sync/forecast', requireAuth, requireOwner, async (req, res) => {
+  try {
+    const raw = req.body.rows;
+    if (!Array.isArray(raw) || !raw.length) throw syncFail('No hours found in those files.');
+    if (raw.length > 3000) throw syncFail('Too many rows in that upload.');
+    const syncedAt = new Date().toISOString();
+    const rows = raw.map(r => ({
+      month: syncText(r && r.month, 7), pkg: syncText(r && r.pkg, 120),
+      hours: syncNum(r && r.hours, 0, 1e6), sheets: syncNum(r && r.sheets, 0, 1e6), people: syncNum(r && r.people, 0, 1000), syncedAt
+    })).filter(r => r.pkg && /^\d{4}-(0[1-9]|1[0-2])$/.test(r.month));
+    if (!rows.length) throw syncFail('No hours found in those files.');
+    await updateTab('ForecastSync', () => rows);
+    res.json({ saved: rows.length, syncedAt });
+  } catch (e) { sendErr(res, e); }
+});
+
 // Engineering cost per (month, project, type, rev), computed in the owner's
 // browser from the salary workbook (gross salaries) and the daily-report hours.
 // Only the summed result is uploaded — no names, no individual salaries — and

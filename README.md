@@ -623,3 +623,13 @@ When a team leader / the owner approves a task **after its due date** (button or
 - The approval date and the answer stay in the task's history.
 
 Only a leader or the owner can move a task to Done (the assignee can go as far as Submitted).
+
+## Project Progress → Forecast (owner and viewers)
+
+Estimated finish per package. **Remaining** comes from the Dashboard sync; **engineers** and **sheets / month** come from the daily reports ("Sync Daily Reports" on this view, or the Analysis sync), averaged over the last 3 complete months.
+
+- **Engineers** = hours on the package ÷ the average hours one engineer logs in a month. **Sheets** = new (Rev.0) shop-drawing sheets.
+- The package is read from the report's *Project* + *Area / Zone* (`fcPackage` in `public/app.js`). Only monthly totals per package are stored (`ForecastSync` tab), no names.
+- **Engineers** and **Pace %** can be typed over to try a plan; nothing is saved.
+- **If freed engineers move on:** engineers leaving a finished or slowed project are shared among the others.
+- **Slow down** (`FC_SLOWDOWN` in `public/app.js`): New Lagoon, Kingsway, Body and ICNC-Club District keep 50% of their engineers from Jan 2027 for 1–4 months (selectable, 4 assumed). Their rate is measured on the months before it. Remove them from the list when the slow down is over.
