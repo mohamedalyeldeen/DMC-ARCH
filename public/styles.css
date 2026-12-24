@@ -770,5 +770,7 @@ input.date-invalid{border-color:var(--rust) !important;}
 .gt-verdict{margin-top:12px;font-size:12.5px;font-weight:600;}
 .gt-v-wrong{color:#a8472b;}
 .gt-v-ok{color:#2e6d65;}
-.fc-slow{font-size:9.5px;text-transform:uppercase;letter-spacing:.4px;color:var(--amber);border:1px solid var(--amber);border-radius:3px;padding:0 4px;white-space:nowrap;}
-.fc-gets{font-size:9.5px;text-transform:uppercase;letter-spacing:.4px;color:#7cc4b9;border:1px solid var(--teal);border-radius:3px;padding:0 4px;white-space:nowrap;}
+.fc-table{max-width:720px;margin-top:16px;}
+.fc-table td{font-size:14px;padding:10px 12px;}
+.fc-table .fc-finish{color:var(--amber);white-space:nowrap;}
+.fc-eng{width:70px;padding:6px 8px;background:var(--ink);border:1px solid var(--line-on-ink);border-radius:4px;color:var(--text-on-ink);font-size:14px;}

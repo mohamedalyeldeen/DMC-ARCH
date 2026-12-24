@@ -626,10 +626,8 @@ Only a leader or the owner can move a task to Done (the assignee can go as far a
 
 ## Project Progress → Forecast (owner and viewers)
 
-Estimated finish per package. **Remaining** comes from the Dashboard sync; **engineers** and **sheets / month** come from the daily reports ("Sync Daily Reports" on this view, or the Analysis sync), averaged over the last 3 complete months.
+One table: project, **remaining drawings** (Dashboard sync), **engineers** (editable) and **expected finish**, which updates as you type. Typed numbers are kept on your device; "Back to the plan" restores them.
 
-- **Engineers** = hours on the package ÷ the average hours one engineer logs in a month. **Sheets** = new (Rev.0) shop-drawing sheets.
-- The package is read from the report's *Project* + *Area / Zone* (`fcPackage` in `public/app.js`). Only monthly totals per package are stored (`ForecastSync` tab), no names.
-- **Engineers**, **Pace %** and **Extra eng.** can be typed over to try a plan; nothing is saved.
-- **If freed engineers move on:** engineers leaving a finished or stopped project are shared among the others.
-- **Stop from Jan 2027** (`FC_SLOWDOWN` in `public/app.js`): New Lagoon, Kingsway, Body and ICNC-Club District stop for 1–4 months (selectable, 4 assumed) and their engineers move to Levels, Evia, ICO-Club District and ICO-Lagoon, split by remaining drawings (**Extra eng.** can be typed over). Both groups are measured on the months before the stop. Remove the lists when it is over.
+- The engineer plan from Jan 2027 and the packages on hold are in `FC_PLAN` in `public/app.js`. A package on hold can't finish before its hold ends (May 2027).
+- Behind the scenes: drawings per engineer per month = the package's new (Rev.0) shop-drawing sheets ÷ engineer-months over the last 6 complete months of the daily reports, mixed with the team average when the package has little data. Hover a date to see it.
+- The package is read from the report's *Project* + *Area / Zone* (`fcPackage`). Only monthly totals per package are stored (`ForecastSync` tab), no names. Rework and new scope are not added.
