@@ -626,7 +626,7 @@ Only a leader or the owner can move a task to Done (the assignee can go as far a
 
 ## Project Progress → Forecast (owner and viewers)
 
-One table: project, **remaining drawings** (Dashboard sync), **engineers** (editable) and **expected finish**, which updates as you type. Typed numbers are kept on your device; "Back to the plan" restores them.
+One table: project, **completion** (submitted ÷ all drawings), **remaining drawings** (Dashboard sync), **engineers** (editable) and **expected finish**, which updates as you type. Typed numbers are kept on your device; "Back to the plan" restores them.
 
 - The engineer plan from Jan 2027 and the packages on hold are in `FC_PLAN` in `public/app.js`. A package on hold can't finish before its hold ends (May 2027).
 - Behind the scenes: drawings per engineer per month = the package's new (Rev.0) shop-drawing sheets ÷ engineer-months over the last 6 complete months of the daily reports, mixed with the team average when the package has little data. Hover a date to see it.

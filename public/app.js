@@ -3463,7 +3463,7 @@
       const mine = proj.filter(x => x.pkg.toLowerCase() === name);
       const engMonths = sum(mine, 'hours') / hoursPerEng;
       const order = planned.indexOf(name);
-      return {key: name, project: r.project, remaining: r.remaining, order: order < 0 ? planned.length : order,
+      return {key: name, project: r.project, remaining: r.remaining, total: r.total, submitted: r.submitted, order: order < 0 ? planned.length : order,
         hold: FC_PLAN.onHold.some(p => p.toLowerCase() === name),
         planEng: order < 0 ? 0 : Object.values(FC_PLAN.engineers)[order],
         rate: (sum(mine, 'sheets') + FC_TEAM_WEIGHT * teamRate) / (engMonths + FC_TEAM_WEIGHT)};
@@ -3498,15 +3498,16 @@
     if(!model.items.length) return '<div class="notif-empty">Nothing is remaining on any project.</div>';
     const trs = model.items.map(it => `<tr>
         <td><b>${escapeHtml(it.project)}</b></td>
+        <td>${Math.min(99, ppStats(it).subPct)}%</td>
         <td>${it.remaining.toLocaleString('en-US')}</td>
         <td><input type="number" class="fc-eng" min="0" max="50" step="0.5" data-key="${escapeHtml(it.key)}" value="${fcEngineers(it)}"></td>
         <td title="About ${fcRound(it.rate)} drawings per engineer per month"><b class="fc-finish">${fcFinish(it, today)}</b><div class="fc-note fc-hold">${fcHoldNote(it)}</div></td>
       </tr>`).join('');
     return `
       <table class="dash-table fc-table">
-        <thead><tr><th>Project</th><th>Remaining drawings</th><th>Engineers</th><th>Expected finish</th></tr></thead>
+        <thead><tr><th>Project</th><th>Completion</th><th>Remaining drawings</th><th>Engineers</th><th>Expected finish</th></tr></thead>
         <tbody>${trs}
-          <tr><td><b>Total</b></td><td><b>${model.items.reduce((s, it) => s + it.remaining, 0).toLocaleString('en-US')}</b></td>
+          <tr><td><b>Total</b></td><td><b>${ppStats({total: ppRows.reduce((s, r) => s + r.total, 0), submitted: ppRows.reduce((s, r) => s + r.submitted, 0), approved: 0}).subPct}%</b></td><td><b>${model.items.reduce((s, it) => s + it.remaining, 0).toLocaleString('en-US')}</b></td>
             <td><b id="fcEngTotal">${fcRound(model.items.reduce((s, it) => s + fcEngineers(it), 0))}</b></td><td></td></tr>
         </tbody>
       </table>
