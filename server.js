@@ -2327,6 +2327,16 @@ async function notifyMoveTransition(fromStatus, toStatus, task, actor) {
   }
 }
 
+// The day the engineer last handed the work in. A leader re-opening a Done task also
+// writes a 'submitted' entry, which isn't a hand-in, so those are skipped.
+function submittedOn(history) {
+  let day = '';
+  (history || []).forEach((h, i) => {
+    if (h.status === 'submitted' && !(i > 0 && history[i - 1].status === 'done')) day = h.at;
+  });
+  return day;
+}
+
 app.post('/api/tasks/:id/move', requireAuth, async (req, res) => {
   try {
     if (req.user.isViewer) throw new Error('FORBIDDEN');
@@ -2352,7 +2362,8 @@ app.post('/api/tasks/:id/move', requireAuth, async (req, res) => {
         isLeaderForThis = canLeadAssignTo(req.user, t.assignee, membersCache);
       }
       if (toIdx > fromIdx) {
-        const canAdvance = isLeaderForThis || (req.user.id === t.assignee && fromIdx < 2);
+        // The assignee can take their own work as far as Submitted; Done is an approval.
+        const canAdvance = isLeaderForThis || (req.user.id === t.assignee && status !== 'done');
         if (!canAdvance) throw new Error('FORBIDDEN');
       } else if (toIdx < fromIdx) {
         if (!isLeaderForThis) throw new Error('FORBIDDEN');
@@ -2360,8 +2371,23 @@ app.post('/api/tasks/:id/move', requireAuth, async (req, res) => {
         return rows;
       }
       t.status = status;
-      t.completedAt = status === 'done' ? today() : (status === 'submitted' ? t.completedAt : '');
-      t.history.push({ status, at: today() });
+      const entry = { status, at: today() };
+      if (status === 'done') {
+        // Approval can come days after the work was finished (leader busy or on leave), so
+        // past the due date the leader says whether the task really was late.
+        let doneAt = today();
+        const late = req.body.late;
+        if (t.endDate && doneAt > t.endDate && typeof late === 'boolean') {
+          const handedIn = fromStatus === 'submitted' ? submittedOn(t.history) : '';
+          if (!late) doneAt = handedIn && handedIn < t.endDate ? handedIn : t.endDate;
+          else if (handedIn > t.endDate) doneAt = handedIn;
+          entry.late = late;
+        }
+        t.completedAt = doneAt;
+      } else if (status !== 'submitted') {
+        t.completedAt = '';
+      }
+      t.history.push(entry);
       result = t;
       becameDone = status === 'done';
       return rows;

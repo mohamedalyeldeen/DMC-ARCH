@@ -242,6 +242,22 @@
   </div>
 </div>
 
+<div class="modal-overlay" id="lateModalOverlay">
+  <div class="modal">
+    <h3>Was this task late?</h3>
+    <p id="lateModalTask" style="font-size:13.5px;font-weight:600;margin-top:-8px;"></p>
+    <p id="lateModalDates" style="font-size:12.5px;color:var(--text-dim-on-paper);"></p>
+    <p style="font-size:12.5px;color:var(--text-dim-on-paper);">Choose “No” if the engineer finished on time and only the approval came late.</p>
+    <div class="modal-actions">
+      <button type="button" class="btn-cancel" id="lateCancelBtn">Cancel</button>
+      <div style="display:flex;gap:10px;">
+        <button type="button" class="btn-cancel" id="lateYesBtn">Yes, late</button>
+        <button type="button" class="btn-primary" id="lateNoBtn">No, on time</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div class="modal-overlay" id="duplicateModalOverlay">
   <div class="modal">
     <h3>Duplicate task</h3>

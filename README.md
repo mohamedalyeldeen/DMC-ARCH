@@ -613,3 +613,13 @@ The same person is written differently per file (Magdy / Mohamed Magdy, Moshera 
 ## Question pop-up at sign-in
 
 Every time someone signs in (everyone except viewers), a pop-up shows one question **with its answer** from a Technical Game that is already **closed** (`GET /api/games/tip`). Questions from draft / open games are never used, nor any question whose text also appears in a draft / open game (a re-run via "duplicate" can't be spoiled). A question the person got wrong is preferred, and their own answer is shown with a ✗ / "you missed this one"; otherwise it is random, and never the same one twice in a row on the same browser. No closed games = no pop-up.
+
+## "Was this task late?" on approval
+
+When a team leader / the owner approves a task **after its due date** (button or drag to Done), a pop-up asks whether it was really late, showing the due, submission and approval dates.
+
+- **No, on time:** the completion date becomes the submission date (the due date if it was submitted later, or never submitted), so the badge and every on-time figure treat it as on time.
+- **Yes, late:** the completion date becomes the submission date if that was already past due, otherwise the approval date.
+- The approval date and the answer stay in the task's history.
+
+Only a leader or the owner can move a task to Done (the assignee can go as far as Submitted).

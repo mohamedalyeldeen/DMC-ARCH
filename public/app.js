@@ -1335,16 +1335,48 @@
     return ` <span class="completion-badge ${onTime?'on-time':'late'}">${onTime?'On time':'Late'}</span>`;
   }
 
+  // Asked when a task is approved after its due date, because the approval itself may be
+  // what's late. Resolves true (late), false (on time) or null (cancelled).
+  function askIfLate(t){
+    // Same rule as the server's submittedOn: re-opening a Done task is not a hand-in.
+    let handedIn = '';
+    if(t.status==='submitted') (t.history||[]).forEach((h, i, all)=>{
+      if(h.status==='submitted' && !(i>0 && all[i-1].status==='done')) handedIn = h.at;
+    });
+    const member = memberById(t.assignee);
+    const overlay = document.getElementById('lateModalOverlay');
+    document.getElementById('lateModalTask').textContent = t.title + (member ? ' — ' + member.name : '');
+    document.getElementById('lateModalDates').textContent = `Due ${fmtDate(t.endDate)} · ${handedIn ? 'Submitted ' + fmtDate(handedIn) : 'Not submitted in Click'} · Approving ${fmtDate(todayStr())}`;
+    return new Promise(resolve=>{
+      const answer = late => { overlay.classList.remove('open'); modalOpenFlag=false; resolve(late); };
+      document.getElementById('lateNoBtn').onclick = ()=> answer(false);
+      document.getElementById('lateYesBtn').onclick = ()=> answer(true);
+      document.getElementById('lateCancelBtn').onclick = ()=> answer(null);
+      overlay.onclick = e=>{ if(e.target===overlay) answer(null); };
+      modalOpenFlag = true;
+      overlay.classList.add('open');
+    });
+  }
+
   async function moveTask(id, newStatus){
     const t = state.tasks.find(x=>x.id===id);
     const prevStatus = t ? t.status : null;
     const title = t ? t.title : 'task';
+    const body = {status:newStatus};
+    if(t && newStatus==='done' && prevStatus!=='done' && t.endDate && todayStr() > t.endDate && canManageThisTask(t)){
+      const late = await askIfLate(t);
+      if(late===null) return;
+      body.late = late;
+    }
+    // Undoing a move out of Done keeps the on-time / late answer it had.
+    const undoBody = {status:prevStatus};
+    if(prevStatus==='done' && t.completedAt && t.endDate) undoBody.late = t.completedAt > t.endDate;
     try{
-      await api('POST', `/api/tasks/${id}/move`, {status:newStatus});
+      await api('POST', `/api/tasks/${id}/move`, body);
       if(prevStatus && prevStatus!==newStatus){
         const colLabel = (COLUMNS.find(c=>c.key===prevStatus)||{}).label || prevStatus;
         pushUndo(`Moved "${title}" back to ${colLabel}`, async ()=>{
-          await api('POST', `/api/tasks/${id}/move`, {status: prevStatus});
+          await api('POST', `/api/tasks/${id}/move`, undoBody);
         });
       }
       await refreshState();
@@ -2242,7 +2274,8 @@
     rows.forEach(t=>{
       const est = diffDaysInclusiveLocal(t.startDate, t.endDate);
       const actualStart = getActualStartDate(t);
-      const act = actualStart ? diffDaysInclusiveLocal(actualStart, t.completedAt) : est;
+      // At least one day: "Start" can be pressed after the day the work is counted as done.
+      const act = actualStart ? Math.max(1, diffDaysInclusiveLocal(actualStart, t.completedAt)) : est;
       estTotal += est; actTotal += act;
     });
     const diff = actTotal - estTotal;
