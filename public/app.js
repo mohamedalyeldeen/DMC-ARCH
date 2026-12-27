@@ -3433,7 +3433,7 @@
   const canSeeForecast = () => isOwner() || isViewer();
   // The engineer numbers are used until the team's names are saved ("Edit team"). Packages on hold
   // can't deliver before `holdEnds` (a stop of up to 4 months from January 2027).
-  const FC_PLAN = {holdEnds: '2027-05-01', onHold: ['ICNC-New Lagoon', 'Kingsway', 'Body', 'ICNC-Club District'],
+  const FC_PLAN = {holdEnds: '2027-05-01', onHold: ['Kingsway', 'Body', 'ICNC-Club District'],
     engineers: {'ICO-Lagoon': 3, 'ICO-Club District': 2, 'COP': 1.5, 'Mountain park': 0.5, 'Levels': 1.5, 'Evia': 5.5, 'Aliva': 2}};
   // A package's yield is mixed with this many engineer-months of ordinary yield, so a few
   // lucky or slow weeks on a small package can't swing its date.
