@@ -3589,7 +3589,7 @@
       const free = Array.from(new Set(fcData.rows.filter(r => last.includes(r.month)).map(r => r.person).filter(p => p && !listed.has(p)))).sort();
       editor = `
       <div style="max-width:720px;margin-top:14px;">
-        <div class="fc-note" style="margin-bottom:6px;">One project per line, then its engineers. Someone who helps everyone goes on a â€œSupport:â€ line. Half time: “Name 50%”.${listed.size && free.length ? ' Not on any project: ' + escapeHtml(free.join(', ')) + '.' : ''}</div>
+        <div class="fc-note" style="margin-bottom:6px;">One project per line, then its engineers. Someone who helps everyone goes on a “Support:” line. Half time: “Name 50%”.${listed.size && free.length ? ' Not on any project: ' + escapeHtml(free.join(', ')) + '.' : ''}</div>
         <textarea id="fcTeamText" rows="10" spellcheck="false" placeholder="ICO-Lagoon: name, name&#10;COP: name, name 50%">${escapeHtml(fcDraft)}</textarea>
         <div id="fcTeamError" class="fc-error"></div>
         <div style="display:flex;gap:10px;margin-top:8px;"><button type="button" class="gantt-toggle-btn active" id="fcTeamSave">Save team</button><button type="button" class="gm-link" id="fcTeamCancel">Cancel</button></div>
