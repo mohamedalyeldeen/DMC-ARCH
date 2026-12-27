@@ -551,14 +551,35 @@ app.post('/api/sync/hours', requireAuth, requireOwner, async (req, res) => {
   } catch (e) { sendErr(res, e); }
 });
 
-// Project Progress → Forecast: monthly hours / new sheets / head count per package.
-// Comes from the daily reports, so it has the same readers as /api/hours.
+// Project Progress → Forecast: hours and new sheets per (month, package, engineer) from the
+// daily reports, plus who is planned on which package. Viewers get the numbers without names.
 app.get('/api/forecast', requireAuth, async (req, res) => {
   try {
     if (req.user.role !== 'owner' && !req.user.isViewer) throw new Error('FORBIDDEN');
-    const rows = await readTab('ForecastSync').catch(() => []);
+    const [rows, plan] = await Promise.all([readTab('ForecastSync').catch(() => []), readTab('ForecastPlan').catch(() => [])]);
+    const aliases = new Map();
+    const who = name => {
+      if (!name || req.user.role === 'owner') return name;
+      if (!aliases.has(name)) aliases.set(name, 'Engineer ' + (aliases.size + 1));
+      return aliases.get(name);
+    };
     res.set('Cache-Control', 'no-store');
-    res.json({ rows: rows.map(r => ({ month: r.month, pkg: r.pkg, hours: r.hours, sheets: r.sheets, people: r.people })), syncedAt: rows.length ? rows[0].syncedAt : '' });
+    res.json({
+      rows: rows.map(r => ({ month: r.month, pkg: r.pkg, person: who(r.person), hours: r.hours, sheets: r.sheets })),
+      plan: plan.map(p => ({ pkg: p.pkg, person: who(p.person), share: p.share })),
+      syncedAt: rows.length ? rows[0].syncedAt : ''
+    });
+  } catch (e) { sendErr(res, e); }
+});
+
+app.post('/api/forecast/plan', requireAuth, requireOwner, async (req, res) => {
+  try {
+    const raw = req.body.plan;
+    if (!Array.isArray(raw) || raw.length > 200) throw syncFail('That team list could not be read.');
+    const plan = raw.map(p => ({ pkg: syncText(p && p.pkg, 120), person: syncText(p && p.person, 80), share: syncNum(p && p.share, 0, 1) }))
+      .filter(p => p.pkg && p.person && p.share > 0);
+    await updateTab('ForecastPlan', () => plan);
+    res.json({ saved: plan.length });
   } catch (e) { sendErr(res, e); }
 });
 
@@ -566,12 +587,12 @@ app.post('/api/sync/forecast', requireAuth, requireOwner, async (req, res) => {
   try {
     const raw = req.body.rows;
     if (!Array.isArray(raw) || !raw.length) throw syncFail('No hours found in those files.');
-    if (raw.length > 3000) throw syncFail('Too many rows in that upload.');
+    if (raw.length > 15000) throw syncFail('Too many rows in that upload.');
     const syncedAt = new Date().toISOString();
     const rows = raw.map(r => ({
-      month: syncText(r && r.month, 7), pkg: syncText(r && r.pkg, 120),
-      hours: syncNum(r && r.hours, 0, 1e6), sheets: syncNum(r && r.sheets, 0, 1e6), people: syncNum(r && r.people, 0, 1000), syncedAt
-    })).filter(r => r.pkg && /^\d{4}-(0[1-9]|1[0-2])$/.test(r.month));
+      month: syncText(r && r.month, 7), pkg: syncText(r && r.pkg, 120), person: syncText(r && r.person, 80),
+      hours: syncNum(r && r.hours, 0, 1e6), sheets: syncNum(r && r.sheets, 0, 1e6), people: 1, syncedAt
+    })).filter(r => r.pkg && r.person && /^\d{4}-(0[1-9]|1[0-2])$/.test(r.month));
     if (!rows.length) throw syncFail('No hours found in those files.');
     await updateTab('ForecastSync', () => rows);
     res.json({ saved: rows.length, syncedAt });

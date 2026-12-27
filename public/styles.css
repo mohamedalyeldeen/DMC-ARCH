@@ -774,3 +774,7 @@ input.date-invalid{border-color:var(--rust) !important;}
 .fc-table td{font-size:14px;padding:10px 12px;}
 .fc-table .fc-finish{color:var(--amber);white-space:nowrap;}
 .fc-eng{width:70px;padding:6px 8px;background:var(--ink);border:1px solid var(--line-on-ink);border-radius:4px;color:var(--text-on-ink);font-size:14px;}
+.fc-table{max-width:900px;}
+.fc-names{max-width:240px;margin-top:4px;line-height:1.5;}
+#fcTeamText{width:100%;padding:10px 12px;background:var(--ink);border:1px solid var(--line-on-ink);border-radius:4px;color:var(--text-on-ink);font:13px/1.7 monospace;resize:vertical;}
+.fc-error{color:#e5736b;font-size:12px;margin-top:6px;}

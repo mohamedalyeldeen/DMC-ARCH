@@ -3105,10 +3105,13 @@
     if(!handles.length) throw new Error('No Excel files found. Pick the "Architectural" folder of the Daily Reports (the one that contains "Team" and "OLD").');
     handles.sort((a, b) => a.name.localeCompare(b.name));
     const by = {}, skipped = [], fcBy = {};
-    // For the Forecast: per (month, package) hours, new SD sheets and who worked on it.
+    // For the Forecast: hours and new SD sheets per (month, package, engineer), last 12 months.
+    const fcSince = (Number(todayStr().slice(0, 4)) - 1) + todayStr().slice(4, 7);
     const fcAdd = (month, pkg, person, hours, sheets) => {
-      const o = fcBy[month + '|' + pkg] = fcBy[month + '|' + pkg] || {month, pkg, hours: 0, sheets: 0, who: new Set()};
-      o.hours += hours; o.sheets += sheets; if(hours > 0) o.who.add(person);
+      if(month < fcSince) return;
+      const key = [month, pkg, person].join('|').toLowerCase();
+      const o = fcBy[key] = fcBy[key] || {month, pkg, person, hours: 0, sheets: 0};
+      o.hours += hours; o.sheets += sheets;
     };
     for(let i = 0; i < handles.length; i++){
       const h = handles[i];
@@ -3145,7 +3148,7 @@
         }
       }catch(e){ skipped.push(h.name + ' (' + ((e && e.message) || 'unreadable') + ')'); }
     }
-    const fc = Object.values(fcBy).map(o => ({month: o.month, pkg: o.pkg, hours: Math.round(o.hours * 100) / 100, sheets: o.sheets, people: o.who.size}));
+    const fc = Object.values(fcBy).map(o => Object.assign(o, {hours: Math.round(o.hours * 100) / 100}));
     return {rows: Object.values(by), fc, skipped};
   }
 
@@ -3421,22 +3424,23 @@
   }
 
   // ---------- Forecast (owner + viewers: it is built from the daily reports) ----------
-  // Shows only: project, drawings remaining (Dashboard), engineers (editable) and expected finish.
-  // The delivery rate per engineer is worked out from the daily reports behind the scenes.
-  let fcData = null;   // {rows, syncedAt} | {error}
+  // Shows: project, completion, drawings remaining (Dashboard), engineers and expected finish.
+  // Each engineer's delivery rate is worked out from the daily reports behind the scenes.
+  let fcData = null;   // {rows, plan, syncedAt} | {error}
   let fcLoading = false;
+  let fcDraft = null;  // text in the "Edit team" box, while it is open
   const fcRound = v => Math.round(v * 10) / 10;
   const canSeeForecast = () => isOwner() || isViewer();
-  // Engineers per package from January 2027 (management's plan). Packages on hold have none,
-  // and can't deliver before `holdEnds` (a stop of up to 4 months).
-  const FC_PLAN = {from: '2027-01-01', holdEnds: '2027-05-01', onHold: ['ICNC-New Lagoon', 'Kingsway', 'Body', 'ICNC-Club District'],
+  // The engineer numbers are used until the team's names are saved ("Edit team"). Packages on hold
+  // can't deliver before `holdEnds` (a stop of up to 4 months from January 2027).
+  const FC_PLAN = {holdEnds: '2027-05-01', onHold: ['ICNC-New Lagoon', 'Kingsway', 'Body', 'ICNC-Club District'],
     engineers: {'ICO-Lagoon': 3, 'ICO-Club District': 2, 'COP': 1.5, 'Mountain park': 0.5, 'Levels': 1.5, 'Evia': 5.5, 'Aliva': 2}};
-  // A package's rate is mixed with this many engineer-months at the team's average rate, so a
-  // few lucky or slow weeks on a small package can't swing its date.
+  // A package's yield is mixed with this many engineer-months of ordinary yield, so a few
+  // lucky or slow weeks on a small package can't swing its date.
   const FC_TEAM_WEIGHT = 3;
   // Engineer numbers typed over the plan, kept on this device.
-  let fcEng = (()=>{ try{ return JSON.parse(localStorage.getItem('click-fc-plan')) || {}; }catch(e){ return {}; } })();
-  const fcSave = () => { try{ localStorage.setItem('click-fc-plan', JSON.stringify(fcEng)); }catch(e){} };
+  let fcEng = (()=>{ try{ return JSON.parse(localStorage.getItem('click-fc-eng')) || {}; }catch(e){ return {}; } })();
+  const fcSave = () => { try{ localStorage.setItem('click-fc-eng', JSON.stringify(fcEng)); }catch(e){} };
 
   async function loadForecast(){
     if(fcLoading) return;
@@ -3448,45 +3452,111 @@
   }
 
   function fcModel(data, progress, today){
-    const rows = data.rows || [];
+    const rows = (data.rows || []).filter(r => r.person);
     const months = Array.from(new Set(rows.filter(r => r.pkg === '*' && r.month < today.slice(0, 7)).map(r => r.month))).sort().slice(-6);
     if(!months.length) return null;
     const sum = (list, k) => list.reduce((s, r) => s + r[k], 0);
     const inWin = rows.filter(r => months.includes(r.month));
     const all = inWin.filter(r => r.pkg === '*'), proj = inWin.filter(r => r.pkg !== '*');
-    const hoursPerEng = sum(all, 'hours') / sum(all, 'people');       // one engineer for one month
-    if(!(hoursPerEng > 0) || !(sum(proj, 'hours') > 0)) return null;
-    const teamRate = sum(proj, 'sheets') / (sum(proj, 'hours') / hoursPerEng);   // sheets per engineer per month
+    const hoursPerEng = sum(all, 'hours') / all.filter(r => r.hours > 0).length;     // one engineer for one month
+    if(!(hoursPerEng > 0) || !(sum(proj, 'sheets') > 0)) return null;
+    const teamRate = sum(proj, 'sheets') / (sum(all, 'hours') / hoursPerEng);        // sheets per engineer per month
+
+    const people = new Map();
+    const who = name => { if(!people.has(name)) people.set(name, {engMonths: 0, sheets: 0, projHours: 0}); return people.get(name); };
+    all.forEach(r => who(r.person).engMonths += r.hours / hoursPerEng);
+    proj.forEach(r => { const p = who(r.person); p.sheets += r.sheets; p.projHours += r.hours; });
+    // Sheets a month from one person; little history leans towards the team average.
+    const rateOf = name => { const p = people.get(name); return p ? (p.sheets + teamRate) / (p.engMonths + 1) : teamRate; };
+    // How much more (or less) a package yields than the usual output of the people who worked on it.
+    const yieldOf = name => {
+      let sheets = 0, expected = 0;
+      proj.filter(x => x.pkg.toLowerCase() === name).forEach(x => {
+        const p = people.get(x.person);
+        sheets += x.sheets;
+        if(p.projHours > 0) expected += p.sheets * x.hours / p.projHours;
+      });
+      return (sheets + FC_TEAM_WEIGHT * teamRate) / (expected + FC_TEAM_WEIGHT * teamRate);
+    };
+
+    const plan = data.plan || [];
     const planned = Object.keys(FC_PLAN.engineers).map(n => n.toLowerCase());
     const items = progress.filter(r => r.remaining > 0).map(r => {
       const name = r.project.toLowerCase();
-      const mine = proj.filter(x => x.pkg.toLowerCase() === name);
-      const engMonths = sum(mine, 'hours') / hoursPerEng;
+      const team = plan.filter(x => x.pkg.toLowerCase() === name);
+      const teamEng = sum(team, 'share');
+      const factor = yieldOf(name);
       const order = planned.indexOf(name);
       return {key: name, project: r.project, remaining: r.remaining, total: r.total, submitted: r.submitted, order: order < 0 ? planned.length : order,
-        hold: FC_PLAN.onHold.some(p => p.toLowerCase() === name),
-        planEng: order < 0 ? 0 : Object.values(FC_PLAN.engineers)[order],
-        rate: (sum(mine, 'sheets') + FC_TEAM_WEIGHT * teamRate) / (engMonths + FC_TEAM_WEIGHT)};
+        hold: FC_PLAN.onHold.some(p => p.toLowerCase() === name), team,
+        planEng: plan.length ? teamEng : order < 0 ? 0 : Object.values(FC_PLAN.engineers)[order],
+        // per engineer: the named team's average, or the team average where nobody is named
+        rate: factor * (teamEng > 0 ? team.reduce((s, x) => s + x.share * rateOf(x.person), 0) / teamEng : teamRate)};
     }).sort((a, b) => a.order - b.order || b.remaining - a.remaining);
-    return {months, teamRate, items};
+    return {months, teamRate, items, rateOf};
   }
 
   const fcEngineers = it => fcEng[it.key] !== undefined ? fcEng[it.key] : it.planEng;
 
-  // Expected finish as text: the plan starts in January 2027, work on hold starts later.
+  // Expected finish as text: work starts today, work on hold starts when the hold ends.
   function fcFinish(it, today){
     const eng = fcEngineers(it);
     if(!(eng > 0) || !(it.rate > 0)) return it.hold ? 'On hold' : '—';
     const months = it.remaining / (eng * it.rate);
     if(months > 60) return 'over 5 years';
-    const starts = [today, FC_PLAN.from].concat(it.hold ? [FC_PLAN.holdEnds] : []).sort().pop();
-    const d = parseIsoUTC(starts);
+    const d = parseIsoUTC(it.hold && today < FC_PLAN.holdEnds ? FC_PLAN.holdEnds : today);
     d.setUTCDate(d.getUTCDate() + Math.round(months * 30.44));
     // Down to the day, so that adding people shows even when it saves only a few weeks.
     return d.toLocaleDateString('en-GB', {day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC'});
   }
 
-  const fcHoldNote = it => it.hold ? (fcEngineers(it) > 0 ? 'starts ' + fmtMonthLabel(FC_PLAN.holdEnds.slice(0, 7)) : '') : '';
+  const fcHoldNote = (it, today) => it.hold && fcEngineers(it) > 0 && today < FC_PLAN.holdEnds ? 'starts ' + fmtMonthLabel(FC_PLAN.holdEnds.slice(0, 7)) : '';
+  const fcShare = x => x.person + (x.share < 1 ? ' ' + Math.round(x.share * 100) + '%' : '');
+
+  // ---- "Edit team": one project per line followed by its people, e.g. "COP: Ali, Mona 50%".
+  const fcNorm = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  // The same word but for one letter ("Sherouq" / "Shrouq").
+  function fcNear(a, b){
+    if(Math.abs(a.length - b.length) > 1) return false;
+    let i = 0, j = 0;
+    while(i < a.length && a[i] === b[i]) i++;
+    while(j < a.length - i && j < b.length - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++;
+    return Math.max(a.length, b.length) - i - j <= 1;
+  }
+  // The daily-report name meant by `text` (full or first name), or '' if none or several fit.
+  function fcFindName(text, known){
+    const t = fcNorm(text), first = n => fcNorm(n).split(' ')[0];
+    let hits = known.filter(n => fcNorm(n) === t);
+    if(!hits.length) hits = known.filter(n => first(n) === t);
+    if(!hits.length && t.length > 3) hits = known.filter(n => fcNear(fcNorm(n), t) || fcNear(first(n), t));
+    return hits.length === 1 ? hits[0] : '';
+  }
+  function fcParseTeam(text, projects, known){
+    const plan = [], errors = [], used = new Map();
+    const patterns = projects.slice().sort((a, b) => b.length - a.length)
+      .map(p => ({p, re: new RegExp('^\\s*' + fcNorm(p).split(' ').join('[^a-z0-9]*') + '(?![a-z0-9])\\s*:?', 'i')}));
+    text.split('\n').forEach(line => {
+      if(!line.trim()) return;
+      const hit = patterns.find(x => x.re.test(line));
+      if(!hit){ errors.push('No project at the start of: ' + line.trim()); return; }
+      line.replace(hit.re, '').split(/[,+\-–]/).map(s => s.trim()).filter(Boolean).forEach(token => {
+        let share = 1, name = token, m;
+        if((m = token.match(/^(0?\.\d+)\s+(.+)$/))){ share = Number(m[1]); name = m[2]; }
+        else if((m = token.match(/^(.+?)\s*\(?(\d{1,3})\s*%\)?$/))){ share = Number(m[2]) / 100; name = m[1]; }
+        const person = fcFindName(name, known);
+        if(!person){ errors.push('Unknown or unclear name: ' + name); return; }
+        used.set(person, (used.get(person) || 0) + share);
+        const same = plan.find(x => x.pkg === hit.p && x.person === person);
+        if(same) same.share += share; else plan.push({pkg: hit.p, person, share});
+      });
+    });
+    used.forEach((v, person) => { if(v > 1.001) errors.push(person + ' adds up to ' + Math.round(v * 100) + '%'); });
+    return {plan, errors};
+  }
+  const fcKnownNames = () => Array.from(new Set((fcData.rows || []).map(r => r.person).filter(Boolean))).sort();
+  function fcTeamText(items){
+    return items.filter(it => it.team.length).map(it => it.project + ': ' + it.team.map(fcShare).join(', ')).join('\n');
+  }
 
   function renderForecast(){
     if(!fcData){ loadForecast(); return '<div class="notif-empty">Loading…</div>'; }
@@ -3494,15 +3564,29 @@
     const today = todayStr();
     const model = fcModel(fcData, ppRows, today);
     const syncBtn = isOwner() ? syncBtnsHtml('fcSyncBtn', '⟳ Sync Daily Reports', 'fcChangeSrcBtn') : '';
-    if(!model) return `<div class="notif-empty">${isOwner() ? 'No daily-report data for the forecast yet — press “Sync Daily Reports” and choose the Architectural folder.' : 'The forecast hasn\'t been synced yet.'}</div><div style="display:flex;gap:10px;">${syncBtn}</div>`;
+    if(!model) return `<div class="notif-empty">${isOwner() ? 'Press “Sync Daily Reports” once, so the forecast can read each engineer\'s rate.' : 'The forecast hasn\'t been synced yet.'}</div><div style="display:flex;gap:10px;">${syncBtn}</div>`;
     if(!model.items.length) return '<div class="notif-empty">Nothing is remaining on any project.</div>';
     const trs = model.items.map(it => `<tr>
         <td><b>${escapeHtml(it.project)}</b></td>
         <td>${Math.min(99, ppStats(it).subPct)}%</td>
         <td>${it.remaining.toLocaleString('en-US')}</td>
-        <td><input type="number" class="fc-eng" min="0" max="50" step="0.5" data-key="${escapeHtml(it.key)}" value="${fcEngineers(it)}"></td>
-        <td title="About ${fcRound(it.rate)} drawings per engineer per month"><b class="fc-finish">${fcFinish(it, today)}</b><div class="fc-note fc-hold">${fcHoldNote(it)}</div></td>
+        <td><input type="number" class="fc-eng" min="0" max="50" step="0.5" data-key="${escapeHtml(it.key)}" value="${fcEngineers(it)}">
+          ${isOwner() && it.team.length ? `<div class="fc-note fc-names">${escapeHtml(it.team.map(fcShare).join(', '))}</div>` : ''}</td>
+        <td title="About ${fcRound(it.rate)} drawings per engineer per month"><b class="fc-finish">${fcFinish(it, today)}</b><div class="fc-note fc-hold">${fcHoldNote(it, today)}</div></td>
       </tr>`).join('');
+    let editor = '';
+    if(isOwner() && fcDraft !== null){
+      const listed = new Set((fcData.plan || []).map(x => x.person));
+      const last = model.months.slice(-2);
+      const free = Array.from(new Set(fcData.rows.filter(r => last.includes(r.month)).map(r => r.person).filter(p => p && !listed.has(p)))).sort();
+      editor = `
+      <div style="max-width:720px;margin-top:14px;">
+        <div class="fc-note" style="margin-bottom:6px;">One project per line, then its engineers. Half time: “Name 50%”.${listed.size && free.length ? ' Not on any project: ' + escapeHtml(free.join(', ')) + '.' : ''}</div>
+        <textarea id="fcTeamText" rows="10" spellcheck="false" placeholder="ICO-Lagoon: name, name&#10;COP: name, name 50%">${escapeHtml(fcDraft)}</textarea>
+        <div id="fcTeamError" class="fc-error"></div>
+        <div style="display:flex;gap:10px;margin-top:8px;"><button type="button" class="gantt-toggle-btn active" id="fcTeamSave">Save team</button><button type="button" class="gm-link" id="fcTeamCancel">Cancel</button></div>
+      </div>`;
+    }
     return `
       <table class="dash-table fc-table">
         <thead><tr><th>Project</th><th>Completion</th><th>Remaining drawings</th><th>Engineers</th><th>Expected finish</th></tr></thead>
@@ -3512,10 +3596,11 @@
         </tbody>
       </table>
       <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-top:14px;">
-        <span class="fc-note">Engineers from January 2027. Change a number and the date updates.</span>
+        <span class="fc-note">Starting today. Change a number and the date updates.</span>
+        ${isOwner() && fcDraft === null ? '<button type="button" class="gm-link" id="fcEditTeam">Edit team</button>' : ''}
         <button type="button" class="gm-link" id="fcResetBtn">Back to the plan</button>
         ${syncBtn}
-      </div>`;
+      </div>${editor}`;
   }
 
   function wireForecast(){
@@ -3525,6 +3610,24 @@
     if(change) change.addEventListener('click', ()=> go(true));
     const reset = document.getElementById('fcResetBtn');
     if(reset) reset.addEventListener('click', ()=>{ fcEng = {}; fcSave(); renderProjectProgressView(); });
+    const edit = document.getElementById('fcEditTeam');
+    if(edit) edit.addEventListener('click', ()=>{ fcDraft = fcTeamText(fcModel(fcData, ppRows, todayStr()).items); renderProjectProgressView(); });
+    const box = document.getElementById('fcTeamText');
+    if(box){
+      box.addEventListener('input', ()=>{ fcDraft = box.value; });
+      document.getElementById('fcTeamCancel').addEventListener('click', ()=>{ fcDraft = null; renderProjectProgressView(); });
+      const save = document.getElementById('fcTeamSave');
+      save.addEventListener('click', async ()=>{
+        const error = document.getElementById('fcTeamError');
+        const {plan, errors} = fcParseTeam(box.value, ppRows.map(r => r.project), fcKnownNames());
+        if(errors.length){ error.textContent = errors.join(' · '); return; }
+        save.disabled = true;
+        try{ await api('POST', '/api/forecast/plan', {plan}); }
+        catch(e){ error.textContent = e.message; save.disabled = false; return; }
+        fcData.plan = plan; fcDraft = null; fcEng = {}; fcSave();
+        renderProjectProgressView();
+      });
+    }
     document.querySelectorAll('#projectProgressView .fc-eng').forEach(inp => inp.addEventListener('input', ()=>{
       const v = parseFloat(inp.value);
       if(v >= 0) fcEng[inp.dataset.key] = Math.min(v, 50); else delete fcEng[inp.dataset.key];
@@ -3533,7 +3636,7 @@
       const today = todayStr(), model = fcModel(fcData, ppRows, today);
       const it = model.items.find(x => x.key === inp.dataset.key), tr = inp.closest('tr');
       tr.querySelector('.fc-finish').textContent = fcFinish(it, today);
-      tr.querySelector('.fc-hold').textContent = fcHoldNote(it);
+      tr.querySelector('.fc-hold').textContent = fcHoldNote(it, today);
       document.getElementById('fcEngTotal').textContent = fcRound(model.items.reduce((s, x) => s + fcEngineers(x), 0));
     }));
   }
@@ -3612,7 +3715,7 @@
     anLoaded = false; anLoading = false; anFetchedAt = 0; anData = {rows: [], syncedAt: ''}; anCost = null;
     anFilters = anBlankFilters(); anMode = 'project'; anMetric = 'hours'; anOpen = new Set();
     ppLoaded = false; ppFetchedAt = 0; ppSyncedAt = ''; ppRows = [];
-    fcData = null; ppViewMode = 'zone';
+    fcData = null; fcDraft = null; ppViewMode = 'zone';
     const a = document.getElementById('analysisView'); if(a) a.innerHTML = '';
     const p = document.getElementById('projectProgressView'); if(p) p.innerHTML = '';
   }

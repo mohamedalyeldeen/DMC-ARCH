@@ -626,8 +626,9 @@ Only a leader or the owner can move a task to Done (the assignee can go as far a
 
 ## Project Progress → Forecast (owner and viewers)
 
-One table: project, **completion** (submitted ÷ all drawings), **remaining drawings** (Dashboard sync), **engineers** (editable) and **expected finish**, which updates as you type. Typed numbers are kept on your device; "Back to the plan" restores them.
+One table: project, **completion** (submitted ÷ all drawings), **remaining drawings** (Dashboard sync), **engineers** (editable) and **expected finish** counted from today, which updates as you type. Typed numbers are kept on your device; "Back to the plan" restores them.
 
-- The engineer plan from Jan 2027 and the packages on hold are in `FC_PLAN` in `public/app.js`. A package on hold can't finish before its hold ends (May 2027).
-- Behind the scenes: drawings per engineer per month = the package's new (Rev.0) shop-drawing sheets ÷ engineer-months over the last 6 complete months of the daily reports, mixed with the team average when the package has little data. Hover a date to see it.
-- The package is read from the report's *Project* + *Area / Zone* (`fcPackage`). Only monthly totals per package are stored (`ForecastSync` tab), no names. Rework and new scope are not added.
+- **Edit team** (owner): one project per line followed by its engineers (`COP: Ali, Mona 50%`; full or first names as in the daily reports). Saved in the `ForecastPlan` tab. The owner sees the names under each number; viewers get the same dates without names. Until a team is saved, the numbers in `FC_PLAN` (`public/app.js`) are used.
+- Behind the scenes: each engineer's new (Rev.0) shop-drawing sheets per month over the last 6 complete months, adjusted for how much the package usually yields compared with the people who worked on it. Where no one is named, the team average is used. Hover a date to see the rate per engineer.
+- Packages on hold (`FC_PLAN.onHold`) can't start before the hold ends (May 2027).
+- The package is read from the report's *Project* + *Area / Zone* (`fcPackage`). "Sync Daily Reports" stores monthly totals per engineer and package (`ForecastSync` tab). Rework and new scope are not added.
