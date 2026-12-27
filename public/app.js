@@ -3438,6 +3438,8 @@
   // A package's yield is mixed with this many engineer-months of ordinary yield, so a few
   // lucky or slow weeks on a small package can't swing its date.
   const FC_TEAM_WEIGHT = 3;
+  // The team line for people who help on every project instead of belonging to one.
+  const FC_SUPPORT = 'Support';
   // Engineer numbers typed over the plan, kept on this device.
   let fcEng = (()=>{ try{ return JSON.parse(localStorage.getItem('click-fc-eng')) || {}; }catch(e){ return {}; } })();
   const fcSave = () => { try{ localStorage.setItem('click-fc-eng', JSON.stringify(fcEng)); }catch(e){} };
@@ -3481,6 +3483,10 @@
 
     const plan = data.plan || [];
     const planned = Object.keys(FC_PLAN.engineers).map(n => n.toLowerCase());
+    // What the helpers produce is shared out over all the named engineers.
+    const support = plan.filter(x => x.pkg === FC_SUPPORT);
+    const staffed = sum(plan.filter(x => x.pkg !== FC_SUPPORT), 'share');
+    const help = staffed > 0 ? support.reduce((s, x) => s + x.share * rateOf(x.person), 0) / staffed : 0;
     const items = progress.filter(r => r.remaining > 0).map(r => {
       const name = r.project.toLowerCase();
       const team = plan.filter(x => x.pkg.toLowerCase() === name);
@@ -3490,10 +3496,10 @@
       return {key: name, project: r.project, remaining: r.remaining, total: r.total, submitted: r.submitted, order: order < 0 ? planned.length : order,
         hold: FC_PLAN.onHold.some(p => p.toLowerCase() === name), team,
         planEng: plan.length ? teamEng : order < 0 ? 0 : Object.values(FC_PLAN.engineers)[order],
-        // per engineer: the named team's average, or the team average where nobody is named
-        rate: factor * (teamEng > 0 ? team.reduce((s, x) => s + x.share * rateOf(x.person), 0) / teamEng : teamRate)};
+        // per engineer: the named team's average plus their part of the help, or the team average where nobody is named
+        rate: factor * (teamEng > 0 ? team.reduce((s, x) => s + x.share * rateOf(x.person), 0) / teamEng + help : teamRate)};
     }).sort((a, b) => a.order - b.order || b.remaining - a.remaining);
-    return {months, teamRate, items, rateOf};
+    return {months, teamRate, items, rateOf, support};
   }
 
   const fcEngineers = it => fcEng[it.key] !== undefined ? fcEng[it.key] : it.planEng;
@@ -3554,8 +3560,10 @@
     return {plan, errors};
   }
   const fcKnownNames = () => Array.from(new Set((fcData.rows || []).map(r => r.person).filter(Boolean))).sort();
-  function fcTeamText(items){
-    return items.filter(it => it.team.length).map(it => it.project + ': ' + it.team.map(fcShare).join(', ')).join('\n');
+  function fcTeamText({items, support}){
+    const lines = items.filter(it => it.team.length).map(it => it.project + ': ' + it.team.map(fcShare).join(', '));
+    if(support.length) lines.push(FC_SUPPORT + ': ' + support.map(fcShare).join(', '));
+    return lines.join('\n');
   }
 
   function renderForecast(){
@@ -3581,7 +3589,7 @@
       const free = Array.from(new Set(fcData.rows.filter(r => last.includes(r.month)).map(r => r.person).filter(p => p && !listed.has(p)))).sort();
       editor = `
       <div style="max-width:720px;margin-top:14px;">
-        <div class="fc-note" style="margin-bottom:6px;">One project per line, then its engineers. Half time: “Name 50%”.${listed.size && free.length ? ' Not on any project: ' + escapeHtml(free.join(', ')) + '.' : ''}</div>
+        <div class="fc-note" style="margin-bottom:6px;">One project per line, then its engineers. Someone who helps everyone goes on a â€œSupport:â€ line. Half time: “Name 50%”.${listed.size && free.length ? ' Not on any project: ' + escapeHtml(free.join(', ')) + '.' : ''}</div>
         <textarea id="fcTeamText" rows="10" spellcheck="false" placeholder="ICO-Lagoon: name, name&#10;COP: name, name 50%">${escapeHtml(fcDraft)}</textarea>
         <div id="fcTeamError" class="fc-error"></div>
         <div style="display:flex;gap:10px;margin-top:8px;"><button type="button" class="gantt-toggle-btn active" id="fcTeamSave">Save team</button><button type="button" class="gm-link" id="fcTeamCancel">Cancel</button></div>
@@ -3595,6 +3603,7 @@
             <td><b id="fcEngTotal">${fcRound(model.items.reduce((s, it) => s + fcEngineers(it), 0))}</b></td><td></td></tr>
         </tbody>
       </table>
+      ${isOwner() && model.support.length ? `<div class="fc-note" style="margin-top:10px;">Helping on all projects: ${escapeHtml(model.support.map(fcShare).join(', '))}</div>` : ''}
       <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-top:14px;">
         <span class="fc-note">Starting today. Change a number and the date updates.</span>
         ${isOwner() && fcDraft === null ? '<button type="button" class="gm-link" id="fcEditTeam">Edit team</button>' : ''}
@@ -3611,7 +3620,7 @@
     const reset = document.getElementById('fcResetBtn');
     if(reset) reset.addEventListener('click', ()=>{ fcEng = {}; fcSave(); renderProjectProgressView(); });
     const edit = document.getElementById('fcEditTeam');
-    if(edit) edit.addEventListener('click', ()=>{ fcDraft = fcTeamText(fcModel(fcData, ppRows, todayStr()).items); renderProjectProgressView(); });
+    if(edit) edit.addEventListener('click', ()=>{ fcDraft = fcTeamText(fcModel(fcData, ppRows, todayStr())); renderProjectProgressView(); });
     const box = document.getElementById('fcTeamText');
     if(box){
       box.addEventListener('input', ()=>{ fcDraft = box.value; });
@@ -3619,7 +3628,7 @@
       const save = document.getElementById('fcTeamSave');
       save.addEventListener('click', async ()=>{
         const error = document.getElementById('fcTeamError');
-        const {plan, errors} = fcParseTeam(box.value, ppRows.map(r => r.project), fcKnownNames());
+        const {plan, errors} = fcParseTeam(box.value, ppRows.map(r => r.project).concat(FC_SUPPORT), fcKnownNames());
         if(errors.length){ error.textContent = errors.join(' · '); return; }
         save.disabled = true;
         try{ await api('POST', '/api/forecast/plan', {plan}); }

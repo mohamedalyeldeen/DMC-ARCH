@@ -628,7 +628,7 @@ Only a leader or the owner can move a task to Done (the assignee can go as far a
 
 One table: project, **completion** (submitted ÷ all drawings), **remaining drawings** (Dashboard sync), **engineers** (editable) and **expected finish** counted from today, which updates as you type. Typed numbers are kept on your device; "Back to the plan" restores them.
 
-- **Edit team** (owner): one project per line followed by its engineers (`COP: Ali, Mona 50%`; full or first names as in the daily reports). Saved in the `ForecastPlan` tab. The owner sees the names under each number; viewers get the same dates without names. Until a team is saved, the numbers in `FC_PLAN` (`public/app.js`) are used.
+- **Edit team** (owner): one project per line followed by its engineers (`COP: Ali, Mona 50%`; full or first names as in the daily reports). A `Support: name` line is for someone who helps on every project: their output is shared out over all the named engineers. Saved in the `ForecastPlan` tab. The owner sees the names under each number; viewers get the same dates without names. Until a team is saved, the numbers in `FC_PLAN` (`public/app.js`) are used.
 - Behind the scenes: each engineer's new (Rev.0) shop-drawing sheets per month over the last 6 complete months, adjusted for how much the package usually yields compared with the people who worked on it. Where no one is named, the team average is used. Hover a date to see the rate per engineer.
 - Packages on hold (`FC_PLAN.onHold`) can't start before the hold ends (May 2027).
 - The package is read from the report's *Project* + *Area / Zone* (`fcPackage`). "Sync Daily Reports" stores monthly totals per engineer and package (`ForecastSync` tab). Rework and new scope are not added.
